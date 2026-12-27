@@ -692,7 +692,7 @@ If either write returns a proposal (`saved_as: "proposal"` or `applied: false`),
 
 For later edits in ChatGPT, read again and pass that `version_id` as `if_match` to `mira_save`. A stale edit returns `412 precondition_failed`. Reread and review the newer decision before trying again. Only a fresh read confirms what the file says now.
 
-The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks the file round trip, a stale save and denial of access to a nonmember. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
+The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks the full client's identity, both clients' Space access, the file round trip and a stale save. It also checks that a nonmember cannot read the decision and that the chat's key cannot read or replace a private file belonging to the same user. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
 
 ### All clients on this machine
 

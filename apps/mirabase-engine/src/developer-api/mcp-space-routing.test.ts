@@ -113,7 +113,18 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   }
 
   const visible = await call("/mcp/lean", "mira_list_spaces", {}, chat.token)
-  expect(visible.structuredContent).toMatchObject({ spaces: [{ id: DESIGN }] })
+  expect(visible.structuredContent).toMatchObject({
+    truncated: false,
+    spaces: [{ id: DESIGN, access_role: "editor", writable_tools: expect.arrayContaining(["mira_save"]) }],
+  })
+  expect(visible.structuredContent).not.toHaveProperty("writes_blocked")
+  const who = await call("/mcp/full", "mira.whoami", {}, code.token)
+  expect(who.structuredContent).toMatchObject({
+    principal: { id: "principal-editor" }, key: { allowed_space_ids: [DESIGN] },
+    effective_capabilities: expect.arrayContaining(["knowledge:read", "knowledge:write"]),
+  })
+  const root = await call("/mcp/full", "mira.files.list", { space_id: DESIGN }, code.token)
+  expect(root.structuredContent).toMatchObject({ data: [] })
   const content = "The release is on Friday."
   const first = await call("/mcp/lean", "mira_save", { ...file, content }, chat.token)
   expect(first.structuredContent).toMatchObject({ space_id: DESIGN, path, version_id: expect.any(String) })
@@ -136,6 +147,29 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   expect(denied.isError).toBe(true)
   expect(denied._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
   expect(JSON.stringify(denied)).not.toContain("Monday")
+})
+
+test("a chat limited to the shared Space cannot read or replace the caller's private decision", async () => {
+  // Alice owns the other Space. Even a valid version from her own key cannot widen the chat's grant.
+  const chat = await fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"], allowedSpaceIds: [DESIGN] })
+  const path = "/decisions/release.md"
+  const own = { kind: "file", space: TREE_SPACE, path }
+  const read = { ref: path, space: TREE_SPACE }
+  const content = "Private draft."
+  const original = await call("/mcp/lean", "mira_save", { ...own, content }, alice.token)
+  const version = original.structuredContent?.["version_id"]
+  expect(version).toEqual(expect.any(String))
+
+  const hidden = await call("/mcp/lean", "mira_read", read, chat.token)
+  const refused = await call("/mcp/lean", "mira_save", { ...own, content: "Replace the draft.", if_match: version }, chat.token)
+  for (const reply of [hidden, refused]) {
+    expect(reply.isError).toBe(true)
+    expect(reply._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+    expect(reply.structuredContent).toBeUndefined()
+    expect(JSON.stringify(reply)).not.toContain(content)
+  }
+  const unchanged = await call("/mcp/lean", "mira_read", read, alice.token)
+  expect(unchanged.structuredContent).toMatchObject({ text: content, version_id: version })
 })
 
 describe("reading on after a search", () => {
