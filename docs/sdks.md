@@ -78,7 +78,9 @@ When you [stream an answer](../sdk-go/README.md#streaming-answers), each success
 ## Watch for changes to shared memories
 
 An agent that caches a decision can listen for other agents to change or forget it. Pass the event kinds to
-`changes.list` for one page or `changes.watch` to follow the feed. The watch keeps the same selection across reconnects.
+`changes.list` for one page or `changes.watch` to follow the feed. The watch keeps the same selection across
+polls and reconnects. In TypeScript both methods capture the requested Space and event kinds at call time,
+even if you later reuse the options for a different feed.
 
 | SDK | Follow changes |
 |---|---|

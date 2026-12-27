@@ -71,8 +71,9 @@ export class ChangesResource {
   async list(
     options?: ChangesWatchOptions & { readonly limit?: number },
   ): Promise<ChangeFeed | BranchChangeFeed> {
-    const space_id = await this.context.spaceId(spaceOf(options));
     const { cursor, waitSeconds, limit, branch, ops, actorId, excludeActor, sessionId, connectionId, ...rest } = options ?? {};
+    const selectedOps = ops?.join(",");
+    const space_id = await this.context.spaceId(spaceOf(options));
     return this.context.ops.changesList(
       {
         pathParams: { space_id },
@@ -81,7 +82,7 @@ export class ChangesResource {
           wait: waitSeconds,
           limit,
           branch,
-          ops: ops?.join(","),
+          ops: selectedOps,
           actor_id: actorId,
           exclude_actor: excludeActor,
           session_id: sessionId,
@@ -130,9 +131,16 @@ export class ChangesResource {
   watch(options: ChangesWatchOptions & { readonly branch: string }): ChangeStream<BranchChange>;
   watch(options?: ChangesWatchOptions): ChangeStream;
   watch(options?: ChangesWatchOptions): ChangeStream<Change | BranchChange> {
-    let cursor = options?.cursor;
-    // Keep the same selection as the cursor advances, even if the caller reuses the array.
-    const filters = options?.ops === undefined ? options : { ...options, ops: [...options.ops] };
+    // Iteration can start later. Read these fields explicitly so a getter on a class prototype
+    // cannot disappear from the snapshot and send the cursor to the default Space.
+    const {
+      cursor: start, space, spaceId, waitSeconds, branch, ops, actorId, excludeActor, sessionId, connectionId, signal, ...rest
+    } = options ?? {};
+    const filters = {
+      ...rest, space, spaceId, signal,
+      ...defined({ waitSeconds, branch, ops: ops?.slice(), actorId, excludeActor, sessionId, connectionId }),
+    };
+    let cursor = start;
     const iterator = this.follow(filters, () => cursor, (next) => {
       cursor = next;
     });

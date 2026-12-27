@@ -575,6 +575,59 @@ describe("changes.watch", () => {
     expect(plain?.query.has("ops")).toBe(false);
   });
 
+  test("list captures the requested events before resolving the Space", async () => {
+    server.queue("GET", CHANGES, page("c1"));
+    const ops: ChangeOp[] = ["memory_forgotten"];
+    const pending = mb.changes.list({ ops });
+    ops[0] = "processed";
+    await pending;
+    expect(server.to("GET", CHANGES)[0]?.query.getAll("ops")).toEqual(["memory_forgotten"]);
+  });
+
+  test("watch keeps the default events when the caller reuses the options between polls", async () => {
+    server.queue("GET", CHANGES, page("c1", 1)).queue("GET", CHANGES, page("c2", 2));
+    const options: { cursor: string; ops?: ChangeOp[] } = { cursor: "c0" };
+    const stream = mb.changes.watch(options);
+    await stream.next();
+    options.ops = ["memory_forgotten"];
+    await stream.next();
+    await stream.return?.();
+    const queries = server.to("GET", CHANGES).map(({ query }) => [query.get("cursor"), query.get("ops")]);
+    expect(queries).toEqual([["c0", null], ["c1", null]]);
+  });
+
+  test("watch keeps the Space that goes with its cursor before the first poll", async () => {
+    const other = "/v2/spaces/spc_other/changes";
+    server.queue("GET", CHANGES, page("c1", 1)).queue("GET", other, page("c9", 9));
+    const options = { space: "spc_default", cursor: "c0" };
+    const stream = mb.changes.watch(options);
+    options.space = "spc_other";
+    await expect(take(stream, 1)).resolves.toEqual([1]);
+    await stream.return?.();
+    expect(server.to("GET", CHANGES)[0]?.query.get("cursor")).toBe("c0");
+    expect(server.to("GET", other)).toHaveLength(0);
+  });
+
+  test("watch reads the Space, cursor and filters from class getters", async () => {
+    class Feed {
+      get spaceId() { return "spc_other"; }
+      get cursor() { return "c7"; }
+      get actorId() { return "me"; }
+      get ops(): ChangeOp[] { return ["update"]; }
+    }
+    const other = "/v2/spaces/spc_other/changes";
+    server.queue("GET", CHANGES, page("c1", 1)).queue("GET", other, page("c8", 8));
+    const stream = mb.changes.watch(new Feed());
+    expect(stream.cursor).toBe("c7");
+    await expect(take(stream, 1)).resolves.toEqual([8]);
+    await stream.return?.();
+    const query = server.to("GET", other)[0]?.query;
+    expect(query?.get("cursor")).toBe("c7");
+    expect(query?.get("actor_id")).toBe("me");
+    expect(query?.get("ops")).toBe("update");
+    expect(server.to("GET", CHANGES)).toHaveLength(0);
+  });
+
   test("watch keeps the requested events after a reconnect, including a forget without a memory id", async () => {
     const forgotten = { ...change(7), op: "memory_forgotten", memory_ref: "ref_1", event_id: "evt_7" };
     server
