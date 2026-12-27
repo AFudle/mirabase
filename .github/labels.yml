@@ -128,7 +128,7 @@
   description: Waited on its author with no reply; closed soon unless someone comments
 - name: landed
   color: 0e8a16
-  description: The pull request was applied and reached main in an export commit (CONTRIBUTING.md)
+  description: Accepted the old way, as an export commit on main (CONTRIBUTING.md)
 - name: blocked
   color: 000000
   description: Waits on another issue, a decision or a release

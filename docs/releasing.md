@@ -145,9 +145,8 @@ A release published while the repository has immutable releases on also carries 
    extraction). Set `checked_at`, update the table in that section, and set `verified_at` for each preset whose check
    passed; a preset that fails gets a new model in the same change. Paste one real check into the sample output of
    [Configuration](configuration.md#one-command).
-1. In one change to `main`, with the title `chore(release): X.Y.Z` (for now made in the maintainers' repository and
-   exported, like every change:
-   [CONTRIBUTING.md](../CONTRIBUTING.md#how-approved-pull-requests-reach-main-for-now)): set the version everywhere
+1. In one change to `main`, with the title `chore(release): X.Y.Z` (a pull request, squash-merged like every other:
+   [CONTRIBUTING.md](../CONTRIBUTING.md#how-approved-pull-requests-reach-main)): set the version everywhere
    `verify` checks (`python3 -I scripts/publish/guard.py versions --tag vX.Y.Z` lists what does not match), regenerate the API document and the SDK types, and move "Unreleased" in
    `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (and add `## X.Y.Z` to `sdk-go/CHANGELOG.md`). Run `uv lock` in
    each `integrations/python/<package>/`: the lockfile records the version of the package and of the SDK, and CI
