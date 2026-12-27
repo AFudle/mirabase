@@ -45,8 +45,9 @@ Template for each release. Keep the headings in this order and leave out the emp
   entries with non-retryable `invalid_response`, and failing with `upload_incomplete` when a requested part is missing),
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
-- Examples: the MCP setup smoke test leaves existing files untouched, reuses its sample on repeat runs and checks
-  the exact file version across MCP, REST and the answer citation when enabled.
+- Examples: the MCP setup smoke test checks that the agent key is limited to one Space before writing. It leaves
+  existing files untouched, reuses its sample on repeat runs and checks the exact file version across MCP, REST
+  and the answer citation when enabled.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so

@@ -43,17 +43,24 @@ test("smoke.mjs sends the key only to https or to plain http on this machine", a
   }
 });
 
-async function smokeAgainst({ redirected, location, written = "ver-12", read = "ver-12", head = "ver-12", status = 200, text, conflict, proposal, citations }) {
+async function smokeAgainst({
+  redirected, location, written = "ver-12", read = "ver-12", head = "ver-12", status = 200,
+  text, conflict, proposal, citations, kind = "agent", key = { allowed_space_ids: ["col_test"] },
+}) {
   const seen = [];
   const writes = [];
+  const targets = [];
   const tools = ["mira.files.write", "mira.files.read", "mira.search", "mira.whoami"].map((name) => ({ name }));
   if (citations) tools.push({ name: "mira.answer" });
   const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const message = raw ? JSON.parse(raw) : { method: req.method };
-    seen.push(message.method);
+    seen.push(message.params?.name ?? message.method);
     if (message.method === redirected) return res.writeHead(307, { location }).end();
+    if (req.method === "HEAD") targets.push(req.url);
+    if (message.params?.name === "mira.files.write" || message.params?.name === "mira.files.read") targets.push(message.params.arguments.space_id);
+    if (message.params?.name === "mira.answer") targets.push(message.params.arguments.space_ids);
     if (req.method === "HEAD") return res.writeHead(status, head === null ? {} : { "mirabase-version-id": head }).end();
     let result = {};
     if (message.method === "tools/list") result = { tools };
@@ -66,7 +73,9 @@ async function smokeAgainst({ redirected, location, written = "ver-12", read = "
     if (message.params?.name === "mira.files.read") {
       result = { structuredContent: { version_id: read, text: text ?? writes[0]?.content.trimEnd() } };
     }
-    if (message.params?.name === "mira.whoami" && citations) result = { structuredContent: { effective_capabilities: ["knowledge:answer"] } };
+    if (message.params?.name === "mira.whoami") {
+      result = { structuredContent: { principal: { kind }, key, effective_capabilities: citations ? ["knowledge:answer"] : [] } };
+    }
     if (message.params?.name === "mira.answer") result = { structuredContent: { status: "answered", answer: "See /mcp-smoke/decision.md", citations } };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
@@ -74,7 +83,7 @@ async function smokeAgainst({ redirected, location, written = "ver-12", read = "
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const env = { MIRABASE_API_URL: `http://127.0.0.1:${server.address().port}`, AGENT_KEY: KEY };
-    return { ...await run(process.execPath, [join(here, "smoke.mjs")], env), seen, writes };
+    return { ...await run(process.execPath, [join(here, "smoke.mjs")], env), seen, writes, targets };
   } finally {
     server.close();
   }
@@ -96,6 +105,17 @@ test("smoke.mjs follows no redirect with the key, over MCP or REST", async () =>
     } finally {
       other.close();
     }
+  }
+});
+
+test("smoke.mjs stops before writing unless the agent key is limited to one Space", async () => {
+  const invalidScopes = [[], ["col_a", "col_b"], ["  "], [null], "x"];
+  const badKeys = invalidScopes.map((allowed_space_ids) => ({ key: { allowed_space_ids } }));
+  for (const options of [{ kind: "human" }, { key: {} }, ...badKeys]) {
+    const { code, output, seen } = await smokeAgainst(options);
+    assert.equal(code, 1);
+    assert.match(output, /agent key limited to one Space/u);
+    assert.deepEqual(seen, ["initialize", "tools/list", "mira.whoami"]);
   }
 });
 
@@ -131,6 +151,8 @@ test("smoke.mjs requires the path and version in the same citation when answers 
   assert.match(stale.output, /cite/u);
   const fresh = await smokeAgainst({ citations: [sample] });
   assert.equal(fresh.code, 0, fresh.output);
+  assert.deepEqual(fresh.seen, ["initialize", "tools/list", "mira.whoami", "mira.files.write", "mira.files.read", "HEAD", "mira.answer"]);
+  assert.deepEqual(fresh.targets, ["col_test", "col_test", "/v2/spaces/col_test/files?path=%2Fmcp-smoke%2Fdecision.md", ["col_test"]]);
 });
 
 for (const [reason, options, error] of [

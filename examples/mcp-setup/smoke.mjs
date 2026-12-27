@@ -63,11 +63,18 @@ step(`tools/list: ${tools.length} tools (${tools.map((t) => t.name).filter((n) =
 for (const name of ["mira.files.write", "mira.files.read", "mira.search", "mira.whoami"]) {
   if (!tools.some((t) => t.name === name)) throw new Error(`missing tool ${name}`);
 }
+// Membership can change which Space "default" selects. Check the key itself before writing the sample.
+const whoami = await tool("mira.whoami", {});
+const spaces = whoami.key?.allowed_space_ids;
+if (whoami.principal?.kind !== "agent" || !Array.isArray(spaces) || spaces.length !== 1 || typeof spaces[0] !== "string" || !spaces[0].trim()) {
+  throw new Error("Set AGENT_KEY to an agent key limited to one Space (see .env.example).");
+}
+const [spaceId] = spaces;
 const path = "/mcp-smoke/decision.md";
 const content = "# Decision\n\nThe MCP smoke test decided that the team standup moves to 9:30.\n";
 // Another client may already own this path. Never replace it, even if the Space allows unconditional writes.
 const write = await rpc("tools/call", {
-  name: "mira.files.write", arguments: { path, content, media_type: "text/markdown", create_only: true },
+  name: "mira.files.write", arguments: { space_id: spaceId, path, content, media_type: "text/markdown", create_only: true },
 });
 const failure = write._meta?.["dev.mirabase/error"];
 const exists = write.isError && failure?.status === 412 && failure.code === "precondition_failed";
@@ -75,8 +82,8 @@ const written = exists ? undefined : toolResult("mira.files.write", write);
 if (written?.applied === false) throw new Error("mira.files.write proposed a change. Use an agent with direct write access.");
 const version = exists ? failure.current_version_id : written.version_id;
 if (typeof version !== "string" || !version.trim()) throw new Error("mira.files.write returned no file version");
-const read = await tool("mira.files.read", { path });
-const rest = await fetch(`${base}/v2/spaces/default/files?path=${encodeURIComponent(path)}`, { method: "HEAD", headers: { authorization: `Bearer ${key}` }, redirect: "error" });
+const read = await tool("mira.files.read", { space_id: spaceId, path });
+const rest = await fetch(`${base}/v2/spaces/${encodeURIComponent(spaceId)}/files?path=${encodeURIComponent(path)}`, { method: "HEAD", headers: { authorization: `Bearer ${key}` }, redirect: "error" });
 if (!rest.ok) throw new Error(`REST HEAD: HTTP ${rest.status}`);
 if (read.version_id !== version || rest.headers.get("mirabase-version-id") !== version) {
   throw new Error("The write, MCP read and REST HEAD must agree on the file version. Check for another writer.");
@@ -88,10 +95,9 @@ if (read.content_window?.truncated || (read.text !== content && read.text !== co
 step(exists ? `Reused existing sample at ${path} without writing` : `mira.files.write created ${path}`);
 step(`mira.files.read and REST HEAD see the same version ${version}`);
 // `mira.answer` needs `knowledge:answer`, which an agent's key has only when it was issued with it (docs/mcp.md).
-const whoami = await tool("mira.whoami", {});
 if (whoami.effective_capabilities?.includes("knowledge:answer")) {
   if (!tools.some((t) => t.name === "mira.answer")) throw new Error("missing tool mira.answer");
-  const answer = await tool("mira.answer", { question: "When is the team standup?" });
+  const answer = await tool("mira.answer", { question: "When is the team standup?", space_ids: [spaceId] });
   if (answer.status !== "answered" || !answer.citations?.some((cite) => cite.path === path && cite.version_id === version)) {
     throw new Error("The answer must cite the checked file version.");
   }
