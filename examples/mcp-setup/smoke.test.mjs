@@ -43,6 +43,43 @@ test("smoke.mjs sends the key only to https or to plain http on this machine", a
   }
 });
 
+async function smokeAgainst({ redirected, location, written = "ver-12", read = "ver-12", head = "ver-12", status = 200, text, conflict, proposal, citations }) {
+  const seen = [];
+  const writes = [];
+  const tools = ["mira.files.write", "mira.files.read", "mira.search", "mira.whoami"].map((name) => ({ name }));
+  if (citations) tools.push({ name: "mira.answer" });
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const message = raw ? JSON.parse(raw) : { method: req.method };
+    seen.push(message.method);
+    if (message.method === redirected) return res.writeHead(307, { location }).end();
+    if (req.method === "HEAD") return res.writeHead(status, head === null ? {} : { "mirabase-version-id": head }).end();
+    let result = {};
+    if (message.method === "tools/list") result = { tools };
+    if (message.params?.name === "mira.files.write") {
+      writes.push(message.params.arguments);
+      result = conflict
+        ? { isError: true, _meta: { "dev.mirabase/error": { status: 412, code: "precondition_failed", current_version_id: conflict } } }
+        : { structuredContent: { version_id: written, applied: !proposal } };
+    }
+    if (message.params?.name === "mira.files.read") {
+      result = { structuredContent: { version_id: read, text: text ?? writes[0]?.content.trimEnd() } };
+    }
+    if (message.params?.name === "mira.whoami" && citations) result = { structuredContent: { effective_capabilities: ["knowledge:answer"] } };
+    if (message.params?.name === "mira.answer") result = { structuredContent: { status: "answered", answer: "See /mcp-smoke/decision.md", citations } };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const env = { MIRABASE_API_URL: `http://127.0.0.1:${server.address().port}`, AGENT_KEY: KEY };
+    return { ...await run(process.execPath, [join(here, "smoke.mjs")], env), seen, writes };
+  } finally {
+    server.close();
+  }
+}
+
 test("smoke.mjs follows no redirect with the key, over MCP or REST", async () => {
   for (const redirected of ["initialize", "HEAD"]) {
     const elsewhere = [];
@@ -51,38 +88,68 @@ test("smoke.mjs follows no redirect with the key, over MCP or REST", async () =>
       res.end("{}");
     });
     await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
-    const seen = [];
-    const server = http.createServer((req, res) => {
-      let raw = "";
-      req.on("data", (chunk) => {
-        raw += chunk;
-      });
-      req.on("end", () => {
-        const message = raw ? JSON.parse(raw) : { method: req.method };
-        seen.push(message.method);
-        if (message.method === redirected) {
-          res.writeHead(307, { location: `http://127.0.0.1:${other.address().port}/elsewhere` });
-          res.end();
-          return;
-        }
-        const tools = ["mira.files.write", "mira.files.read", "mira.search", "mira.whoami"].map((name) => ({ name }));
-        const result = message.method === "tools/list" ? { tools } : { structuredContent: {} };
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
-      });
-    });
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
-      const { code } = await run(process.execPath, [join(here, "smoke.mjs")], { MIRABASE_API_URL: `http://127.0.0.1:${server.address().port}`, AGENT_KEY: KEY });
+      const { code, seen } = await smokeAgainst({ redirected, location: `http://127.0.0.1:${other.address().port}/elsewhere` });
       assert.equal(code, 1, redirected);
       assert.equal(seen.at(-1), redirected);
       assert.deepEqual(elsewhere, [], redirected);
     } finally {
-      server.close();
       other.close();
     }
   }
 });
+
+test("smoke.mjs accepts the same version in the write receipt, read and HEAD", async () => {
+  const { code, output, seen, writes } = await smokeAgainst({});
+  assert.equal(code, 0, output);
+  assert.equal(writes[0].create_only, true);
+  assert.ok(seen.includes("HEAD"));
+  assert.match(output, /smoke passed/u);
+});
+
+test("smoke.mjs only reuses its own sample and never overwrites or prints another file", async () => {
+  for (const text of [undefined, "private note"]) {
+    const { code, output, writes } = await smokeAgainst({ conflict: "ver-12", text });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].create_only, true);
+    assert.doesNotMatch(output, /private note/u);
+    if (text === undefined) {
+      assert.equal(code, 0, output);
+      assert.match(output, /Reused existing sample/u);
+    } else {
+      assert.equal(code, 1);
+      assert.match(output, /separate test Space/u);
+      assert.doesNotMatch(output, /smoke passed/u);
+    }
+  }
+});
+
+test("smoke.mjs requires the path and version in the same citation when answers are enabled", async () => {
+  const sample = { path: "/mcp-smoke/decision.md", version_id: "ver-12" };
+  const stale = await smokeAgainst({ citations: [{ ...sample, version_id: "ver-11" }, { ...sample, path: "/other.md" }] });
+  assert.equal(stale.code, 1);
+  assert.match(stale.output, /cite/u);
+  const fresh = await smokeAgainst({ citations: [sample] });
+  assert.equal(fresh.code, 0, fresh.output);
+});
+
+for (const [reason, options, error] of [
+  ["HEAD fails despite a matching header", { status: 404 }, /HTTP 404/u],
+  ["version header is missing", { head: null, text: "null" }, /version/iu],
+  ["all three version IDs are empty", { written: "", read: "", head: "" }, /version/iu],
+  ["only the file text matches the receipt and HEAD", { read: "ver-99", text: "See ver-12" }, /version/iu],
+  ["only part of the read version matches", { head: "ver-1" }, /version/iu],
+  ["another writer intervenes before the read", { written: "ver-10" }, /version/iu],
+  ["a pre-existing version changes before the read", { conflict: "ver-10" }, /version/iu],
+  ["the write is a proposal", { proposal: true }, /direct write/u],
+]) {
+  test(`smoke.mjs fails when ${reason}`, async () => {
+    const { code, output } = await smokeAgainst(options);
+    assert.equal(code, 1);
+    assert.match(output, error);
+    assert.doesNotMatch(output, /smoke passed/u);
+  });
+}
 
 test("quickstart.sh sends the key only to https or to plain http on this machine", { skip: process.platform === "win32" }, async () => {
   const bin = mkdtempSync(join(tmpdir(), "quickstart-"));

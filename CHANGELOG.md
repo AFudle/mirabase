@@ -52,6 +52,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
+- Examples: the MCP setup smoke test leaves existing files untouched, reuses its sample on repeat runs and checks
+  the exact file version across MCP, REST and the answer citation when enabled.
 
 ## [0.12.0] - 2026-12-26
 
