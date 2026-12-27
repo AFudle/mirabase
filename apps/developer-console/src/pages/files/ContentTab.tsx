@@ -188,17 +188,20 @@ function Extracted({ transport, entry, version, onRefused, label }: Shared & { r
   if (first.now.state === "loading") return <Lines />
   if (first.now.state === "error") return <Failed error={first.now.error} retry={first.retry} onRefused={onRefused} />
   const windows = [first.now.value, ...more.windows]
+  // The current file can change between clicks. Keep reading the version that supplied the first window.
+  const pinned = version ?? first.now.value.versionId
   const last = windows[windows.length - 1] ?? first.now.value
   const shown = windows.reduce((sum, window) => sum + window.shown, 0)
   const text = windows.map((window) => window.text).join("")
   const load = () => {
     if (last.next === undefined || more.busy) return
-    setMore({ ...more, busy: true })
-    readTextWindow(transport, entry.id, version, last.next).then(
+    setMore({ windows: more.windows, busy: true })
+    readTextWindow(transport, entry.id, pinned, last.next).then(
       (window) => { setMore((now) => ({ windows: [...now.windows, window], busy: false })) },
       (error: unknown) => { setMore((now) => ({ ...now, busy: false, error })) },
     )
   }
+  if (more.error !== undefined) return <Failed error={more.error} retry={load} onRefused={onRefused} />
   if (text.trim() === "") return <p className="x-f-note" role="status">{s("f.noText")}</p>
   return (
     <>

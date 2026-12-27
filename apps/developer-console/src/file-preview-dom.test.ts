@@ -52,6 +52,52 @@ test("a delimited file is a table with its header and rows", async () => {
   assert.match(text(host.querySelector("tbody") as unknown as HTMLElement), /Pro\s*29/u)
 })
 
+test("Show more stays on the first text window's version when another writer updates the file", async () => {
+  const versions: (string | null)[] = []
+  const { api } = kit.engine({ routes: {
+    "GET /v2/entries/ent_p/content": (url) => {
+      const version = url.searchParams.get("version")
+      versions.push(version)
+      const offset = Number(url.searchParams.get("offset"))
+      // The latest version changes after the first window, without changing the length.
+      const current = version ?? (offset === 0 ? "ver_first" : "ver_next")
+      return json({
+        version_id: current, text: (current === "ver_first" ? "Friday" : "Monday").slice(offset, offset + 2),
+        content_window: { offset, returned_chars: 2, total_chars: 6, truncated: offset < 4, next_offset: offset + 2 },
+      })
+    },
+  } })
+  const host = await kit.mount("en", ContentTab, props(api, fileOf("ent_p", "/plan.pdf"), { embeds: false, versions: [] }))
+  await until("the first window", () => has("Show more", host))
+  await click(control("Show more", host))
+  await click(control("Show more", host))
+  assert.equal(host.querySelector("pre")?.textContent, "Friday")
+  assert.deepEqual(versions, [null, "ver_first", "ver_first"])
+  assert.equal(has("Show more", host), false)
+})
+
+test("a mismatched window is discarded and Retry requests the same version and offset", async () => {
+  const reads: (string | null)[][] = []
+  const { api } = kit.engine({ routes: {
+    "GET /v2/entries/ent_p/content": (url) => {
+      reads.push([url.searchParams.get("version"), url.searchParams.get("offset")])
+      if (reads.length === 1) return json({
+        version_id: "ver_2", text: "Fri",
+        content_window: { offset: 0, returned_chars: 3, total_chars: 6, truncated: true, next_offset: 3 },
+      })
+      return json(reads.length === 2 ? { version_id: "ver_3", text: "bad" } : { version_id: "ver_2", text: "day" })
+    },
+  } })
+  const host = await kit.mount("en", ContentTab, props(api, fileOf("ent_p", "/plan.pdf"), { embeds: false, version: "ver_2" }))
+  await until("the first window", () => has("Show more", host))
+  await click(control("Show more", host))
+  await until("the error", () => has("Retry", host))
+  assert.doesNotMatch(text(host), /bad/u)
+  await click(control("Retry", host))
+  assert.equal(host.querySelector("pre")?.textContent, "Friday")
+  assert.deepEqual(reads, [["ver_2", "0"], ["ver_2", "3"], ["ver_2", "3"]])
+})
+
 test("an earlier version is read by its id, and the picker names it", async () => {
   const { api, requests } = kit.engine({ routes: { "GET /v2/entries/ent_a/content": (url) => raw(url.searchParams.get("version") === "ver_2" ? "Old words.\n" : "New words.\n", "text/markdown")() } })
   const picked: (string | undefined)[] = []
