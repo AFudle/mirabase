@@ -1,7 +1,7 @@
 import { type ClientContext, type SpaceOption, spaceOf } from "./context.js";
 import { defined, requestOptions } from "./context.js";
 import { MirabaseError } from "./errors.js";
-import type { BranchChange, BranchChangeFeed, Change, ChangeFeed, SpaceActivity } from "./generated/operations.js";
+import type { BranchChange, BranchChangeFeed, Change, ChangeFeed, ChangeOp, SpaceActivity } from "./generated/operations.js";
 import { retryDelayMs } from "./http.js";
 
 const LONG_POLL_SECONDS = 30;
@@ -16,6 +16,11 @@ export interface ChangesWatchOptions extends SpaceOption {
   readonly waitSeconds?: number;
   /** A branch's view of changes. Takes that branch's cursors, from `mb.tree.snapshot` with the same `branch`. */
   readonly branch?: string;
+  /**
+   * Return only these event kinds, e.g. `["processed", "memory_forgotten"]`. Omit for content changes.
+   * Main only. The service returns 422 for an empty list, duplicates, disabled events or a branch.
+   */
+  readonly ops?: readonly ChangeOp[];
   /**
    * Only changes made by this principal (its id, or `me` for the caller). Main only: with `branch` the
    * service answers 422. An id that does not exist, or belongs to another account, matches nothing.
@@ -67,7 +72,7 @@ export class ChangesResource {
     options?: ChangesWatchOptions & { readonly limit?: number },
   ): Promise<ChangeFeed | BranchChangeFeed> {
     const space_id = await this.context.spaceId(spaceOf(options));
-    const { cursor, waitSeconds, limit, branch, actorId, excludeActor, sessionId, connectionId, ...rest } = options ?? {};
+    const { cursor, waitSeconds, limit, branch, ops, actorId, excludeActor, sessionId, connectionId, ...rest } = options ?? {};
     return this.context.ops.changesList(
       {
         pathParams: { space_id },
@@ -76,6 +81,7 @@ export class ChangesResource {
           wait: waitSeconds,
           limit,
           branch,
+          ops: ops?.join(","),
           actor_id: actorId,
           exclude_actor: excludeActor,
           session_id: sessionId,
@@ -90,7 +96,7 @@ export class ChangesResource {
    * Who changed what lately: the feed of the last `days` (7 by default, at most 30), summed up per
    * principal and per Entry. Read it before planning work in a Space others also write to.
    *
-   * `actorId`, `excludeActor` and `sessionId` filter it as they do `list`; `connectionId` is not accepted.
+   * `actorId`, `excludeActor` and `sessionId` filter it as they do `list`; `ops` and `connectionId` are not accepted.
    */
   async activity(
     options?: SpaceOption & {
@@ -125,7 +131,9 @@ export class ChangesResource {
   watch(options?: ChangesWatchOptions): ChangeStream;
   watch(options?: ChangesWatchOptions): ChangeStream<Change | BranchChange> {
     let cursor = options?.cursor;
-    const iterator = this.follow(options, () => cursor, (next) => {
+    // Keep the same selection as the cursor advances, even if the caller reuses the array.
+    const filters = options?.ops === undefined ? options : { ...options, ops: [...options.ops] };
+    const iterator = this.follow(filters, () => cursor, (next) => {
       cursor = next;
     });
     return Object.defineProperty(iterator, "cursor", { get: () => cursor }) as unknown as ChangeStream<

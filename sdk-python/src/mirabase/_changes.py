@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Iterator
+from typing import Iterator, Sequence
 
 from ._errors import MirabaseError
 from ._generated import types
@@ -40,10 +40,12 @@ class ChangeStream(Iterator[types.Change | types.BranchChange]):
         exclude_actor: str | None = None,
         session_id: str | None = None,
         connection_id: str | None = None,
+        ops: Sequence[types.ChangeOp] | None = None,
     ) -> None:
         self._changes = changes
         self._space = space
         self._branch = branch
+        self._event_ops = None if ops is None else tuple(ops)
         self._filters = {
             "actor_id": actor_id,
             "exclude_actor": exclude_actor,
@@ -80,6 +82,7 @@ class ChangeStream(Iterator[types.Change | types.BranchChange]):
                     cursor=self.cursor,
                     wait_seconds=wait,
                     branch=self._branch,
+                    ops=self._event_ops,
                     space=space,
                     options=RequestOptions(max_retries=0, timeout=wait + LONG_POLL_MARGIN),
                     **self._filters,
@@ -109,6 +112,7 @@ class Changes(Resource):
         wait_seconds: int | None = None,
         limit: int | None = None,
         branch: str | None = None,
+        ops: Sequence[types.ChangeOp] | None = None,
         actor_id: str | None = None,
         exclude_actor: str | None = None,
         session_id: str | None = None,
@@ -120,6 +124,9 @@ class Changes(Resource):
         """One page of the feed. An expired cursor is 410 ``cursor_expired``: resync from ``mb.tree``.
 
         ``branch`` takes that branch's own cursors, from ``mb.tree.snapshot`` with the same ``branch``.
+
+        ``ops`` selects only these event kinds, e.g. ``["processed", "memory_forgotten"]``. Omit for
+        content changes. The service returns 422 for an empty list, duplicates, disabled events or a branch.
 
         ``actor_id`` keeps only changes by that principal (its id, or ``me``), ``exclude_actor`` leaves
         one out (``exclude_actor="me"`` skips the caller's own writes) and ``session_id`` keeps only
@@ -136,6 +143,7 @@ class Changes(Resource):
             cursor=cursor,
             wait=wait_seconds,
             limit=limit,
+            ops=None if ops is None else ",".join(ops),
             actor_id=actor_id,
             exclude_actor=exclude_actor,
             session_id=session_id,
@@ -156,7 +164,7 @@ class Changes(Resource):
         """Who changed what lately: the feed of the last ``days`` (7 by default, at most 30), per principal.
 
         Read it before planning work in a Space others also write to. ``actor_id``, ``exclude_actor`` and
-        ``session_id`` filter it as they do ``list``; ``connection_id`` is not accepted here.
+        ``session_id`` filter it as they do ``list``; ``ops`` and ``connection_id`` are not accepted here.
         """
         return self._ops.changes_activity(
             space_id=self._space(space),
@@ -174,6 +182,7 @@ class Changes(Resource):
         cursor: str | None = None,
         wait_seconds: int = LONG_POLL_SECONDS,
         branch: str | None = None,
+        ops: Sequence[types.ChangeOp] | None = None,
         actor_id: str | None = None,
         exclude_actor: str | None = None,
         session_id: str | None = None,
@@ -197,6 +206,7 @@ class Changes(Resource):
             cursor,
             wait_seconds,
             branch,
+            ops=ops,
             actor_id=actor_id,
             exclude_actor=exclude_actor,
             session_id=session_id,

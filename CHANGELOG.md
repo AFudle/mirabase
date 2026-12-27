@@ -26,6 +26,7 @@ Template for each release. Keep the headings in this order and leave out the emp
 ### Added
 
 - Go SDK: `Entries.Diff` and `Files.Diff` compare two versions of a file (`VersionDiff`).
+- TypeScript, Python and Go SDKs: `changes.list` and `changes.watch` take [`ops`](docs/sdks.md#watch-for-changes-to-shared-memories) (`Ops` in Go) to select content, memory and processing events on main.
 - Python integrations: the unpublished `mirabase-agent-framework` package recalls context from a pinned Space before Microsoft Agent Framework calls the model.
 - Examples: `examples/subagent-handoff` uses hooks and one script with no dependencies to save Claude Code and Codex subagent reports in one Space and pass them to the next subagent. `examples/langgraph-to-openai-agents` hands work from a LangGraph agent to an OpenAI Agents SDK agent and sends the plan back when the research it was based on changes. Neither needs an engine or a key to try.
 - MCP: a Zed host guide and a `settings.json` fragment under `integrations/mcp/hosts/zed/`. Zed does not expand environment variables in headers, so the guide keeps the key in your own Zed settings, never in a project's `.zed/settings.json`.

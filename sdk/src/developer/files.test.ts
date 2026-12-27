@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { apiError, FakeDeveloperServer, sha256Base64 } from "../../test-support/fake-developer-server.js";
-import { type ContentView, MAX_PUT_BYTES, Mirabase, MirabaseConfigError, MirabaseError } from "./index.js";
+import { type ChangeOp, type ContentView, MAX_PUT_BYTES, Mirabase, MirabaseConfigError, MirabaseError } from "./index.js";
 
 const FILES = "/v2/spaces/spc_default/files";
 const UPLOADS = "/v2/spaces/spc_default/uploads";
@@ -518,6 +518,7 @@ describe("changes.watch", () => {
     await expect(take(stream, 3)).resolves.toEqual([1, 2, 3]);
     const requests = server.to("GET", CHANGES);
     expect(requests[0]?.query.get("cursor")).toBeNull();
+    expect(requests.every(({ query }) => !query.has("ops"))).toBe(true);
     expect(requests.map((request) => request.query.get("wait"))).toEqual(["0", "30", "30"]);
     expect(requests[1]?.query.get("cursor")).toBe("c1");
     expect(requests[2]?.query.get("cursor")).toBe("c2");
@@ -561,15 +562,42 @@ describe("changes.watch", () => {
 
   test("list sends only the filters it is given", async () => {
     server.queue("GET", CHANGES, page("c1")).route("GET", CHANGES, page("c2"));
-    await mb.changes.list({ actorId: "me", sessionId: "ses_1" });
+    await mb.changes.list({ actorId: "me", sessionId: "ses_1", ops: ["create", "update"] });
     await mb.changes.list();
     const [filtered, plain] = server.to("GET", CHANGES);
     expect(filtered?.query.get("actor_id")).toBe("me");
     expect(filtered?.query.get("session_id")).toBe("ses_1");
+    expect(filtered?.query.getAll("ops")).toEqual(["create,update"]);
     expect(filtered?.query.has("exclude_actor")).toBe(false);
     expect(filtered?.query.has("connection_id")).toBe(false);
     expect(plain?.query.has("actor_id")).toBe(false);
     expect(plain?.query.has("session_id")).toBe(false);
+    expect(plain?.query.has("ops")).toBe(false);
+  });
+
+  test("watch keeps the requested events after a reconnect, including a forget without a memory id", async () => {
+    const forgotten = { ...change(7), op: "memory_forgotten", memory_ref: "ref_1", event_id: "evt_7" };
+    server
+      .queue("GET", CHANGES, page("c6"))
+      .queue("GET", CHANGES, apiError(503, "unavailable"))
+      .queue("GET", CHANGES, { json: { data: [forgotten], cursor: "c7", has_more: false } });
+    const ops: ChangeOp[] = ["processed", "memory_forgotten"];
+    const stream = mb.changes.watch({ ops, excludeActor: "me" });
+    ops.pop();
+    await expect(stream.next()).resolves.toEqual({ value: forgotten, done: false });
+    const requests = server.to("GET", CHANGES);
+    expect(requests.map(({ query }) => query.get("cursor"))).toEqual([null, "c6", "c6"]);
+    for (const { query } of requests) {
+      expect(query.getAll("ops")).toEqual(["processed,memory_forgotten"]);
+      expect(query.get("exclude_actor")).toBe("me");
+    }
+    await stream.return?.();
+  });
+
+  test("an empty event list reaches the server and its 422 ends the watch", async () => {
+    server.route("GET", CHANGES, apiError(422, "validation_error"));
+    await expect(mb.changes.watch({ ops: [] }).next()).rejects.toMatchObject({ status: 422 });
+    expect(server.to("GET", CHANGES).map(({ query }) => query.get("ops"))).toEqual([""]);
   });
 
   test("watch carries the filters on every poll", async () => {
