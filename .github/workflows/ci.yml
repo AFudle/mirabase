@@ -792,9 +792,9 @@ jobs:
           grep -q '^5\. Memories extracted from the file (by the stand-in' demo-stand-in.txt
           grep -q '^6\. Answer (by the stand-in' demo-stand-in.txt
           grep -q 'We ship the Quokka release on Monday' demo-stand-in.txt
-      # The three quickstart scripts docs/walkthrough.md sends people to, against this starter, with the stand-in
-      # the step above connected (it answers the last step of quickstart.sh). After the timed start, so the setup below
-      # does not count.
+      # The quickstart scripts docs/walkthrough.md sends people to, and examples/async_files.py, against this starter,
+      # with the stand-in the step above connected (it answers the last step of quickstart.sh). After the timed start, so
+      # the setup below does not count.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

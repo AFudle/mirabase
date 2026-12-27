@@ -38,7 +38,7 @@ use a key it issued.
 | `mirabase sync <dir> --space <id>` | Pulls, watches and pushes a directory, without FUSE; `--once` for one round |
 | `mirabase ls [path] --space <id>` | Lists a folder of the Space on main; `-R` for everything below it. A read-only key is enough |
 | `mirabase cat <path> --space <id>` | Prints a file; `--text` prints the parsed text, `--offset` and `--max-chars` a part of it |
-| `mirabase pull <dir> --space <id>` | Downloads the Space into a folder and, on later runs, only what changed. Keeps files you edited unless `--force`; deletes nothing |
+| `mirabase pull <dir> --space <id>` | Downloads the Space into a folder and, on later runs, only what changed. Keeps files you edited unless `--force`; deletes nothing. With `--dry-run`, it lists the files it would download and writes nothing |
 | `mirabase search <query> [--space <id>[,<id>]]` | Finds passages in files, pages and conversations of a Space, showing the file, its version and the best-matching sentence. `--memory` includes memories, `--path` filters to one folder, `--limit` sets the result count (10), and `--full` prints whole passages. Requires no server model; a read-only key is enough |
 | `mirabase ask <question> [--space <id>[,<id>]]` | Answers a question with numbered sources, each with its file and version. Streams the answer in a terminal. Requires a server model that answers and a key with `knowledge:answer` |
 | `mirabase remember <sentence> --space <id>` | Stores one sentence as a memory and prints where it was stored, similar memories, and how to undo it. `-` reads the sentence from standard input. `--scope agent` keeps it for the key's agent; `--scope account` stores it about you for every Space. A key that can only propose memories sends it for approval |

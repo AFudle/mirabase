@@ -40,7 +40,7 @@ const (
 const usage = `Usage:
   mirabase ls [path] --space s [-R] [--long] [--json]         list a directory of main
   mirabase cat <path> --space s [--text [--offset N]]         write a file of main, or a part of its text, to standard output
-  mirabase pull <dir> --space s [--path /sub] [--force]       download main, or one directory of it, into <dir>
+  mirabase pull <dir> --space s [--path /sub] [--force]       download main, or one directory of it, into <dir>; --dry-run only lists
   mirabase search <query> [--space s] [--limit N] [--json]    find passages: the file, its version and the sentence
   mirabase ask <question> [--space s] [--json]                answer a question from a Space, with numbered sources
   mirabase remember <sentence>|- --space s [--json]           store one sentence as a memory
