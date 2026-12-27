@@ -94,6 +94,50 @@ describe("receipts", () => {
   })
 })
 
+test("a decision shared across lean and full MCP tools survives a stale save and stays inside its Space", async () => {
+  await fixture.admin.query(
+    "INSERT INTO space_acl (tenant, space_id, principal_id, role) VALUES ('tenant-acme', $1, 'principal-editor', 'editor')",
+    [DESIGN],
+  )
+  const access = { capabilities: ["knowledge:read", "knowledge:write"], allowedSpaceIds: [DESIGN] } as const
+  const chat = await fixture.seedKey({ principalId: "principal-alice", ...access })
+  const code = await fixture.seedKey({ principalId: "principal-editor", ...access })
+  const outsider = await fixture.seedKey({ principalId: "principal-carol", capabilities: ["knowledge:read"] })
+  const path = "/decisions/release.md"
+  const file = { kind: "file", path, space: DESIGN }
+  const read = { ref: path, space: DESIGN }
+  const full = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await call("/mcp/full", name, { space_id: DESIGN, path, ...args }, code.token)
+    expect(result.isError, result.content[0]?.text).toBe(false)
+    return JSON.parse(result.content[0]?.text ?? "") as Record<string, unknown>
+  }
+
+  const visible = await call("/mcp/lean", "mira_list_spaces", {}, chat.token)
+  expect(visible.structuredContent).toMatchObject({ spaces: [{ id: DESIGN }] })
+  const content = "The release is on Friday."
+  const first = await call("/mcp/lean", "mira_save", { ...file, content }, chat.token)
+  expect(first.structuredContent).toMatchObject({ space_id: DESIGN, path, version_id: expect.any(String) })
+  const version = first.structuredContent?.["version_id"]
+  const meta = await full("mira.files.read", { view: "meta" })
+  const etag = (meta["file"] as { etag: string }).etag
+  expect(etag).toBe(`"${String(version)}"`)
+  expect(await full("mira.files.read")).toMatchObject({ version_id: version, text: content })
+  const edit = await full("mira.files.edit", { if_match: etag, edits: [{ old_text: "Friday", new_text: "Monday" }] })
+  expect(edit).toMatchObject({ previous_version_id: version, version_id: expect.any(String) })
+  expect(edit["version_id"]).not.toBe(version)
+
+  const stale = await call("/mcp/lean", "mira_save", { ...file, content: "The release is on Tuesday.", if_match: version }, chat.token)
+  expect(stale.isError).toBe(true)
+  expect(stale._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412 })
+  const fresh = await call("/mcp/lean", "mira_read", read, chat.token)
+  expect(fresh.structuredContent).toMatchObject({ path, version_id: edit["version_id"], text: "The release is on Monday." })
+
+  const denied = await call("/mcp/lean", "mira_read", read, outsider.token)
+  expect(denied.isError).toBe(true)
+  expect(denied._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+  expect(JSON.stringify(denied)).not.toContain("Monday")
+})
+
 describe("reading on after a search", () => {
   test("each path is listed with its Space when several were read or one was named, so the same path in the own Space is not opened instead", async () => {
     await call("/mcp/lean", "mira_save", { kind: "file", path: "/plan.md", content: "The walrus launch, my draft.\n" })

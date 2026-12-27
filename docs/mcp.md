@@ -671,6 +671,22 @@ Anthropic's [guide to custom connectors](https://support.claude.com/en/articles/
 
 **ChatGPT.** It connects with OAuth sign-in or with no authentication, and cannot send an API key. To use Mirabase Cloud, open [chatgpt.com/plugins](https://chatgpt.com/plugins), select the plus button, then "Add custom MCP server". Enter the name `Mirabase`, enter `https://api.mirabase.io/mcp` (or `https://api.mirabase.io/mcp/full` for every tool) under Connection and choose OAuth. Select "I understand and want to continue", then "Create as a plugin", and approve the connection in the Mirabase console. Then install the plugin, start a new conversation, type `@` and choose Mirabase. On Business, Enterprise and Edu an admin decides who may add a server. ChatGPT cannot connect to a self-hosted engine, which accepts API keys only; there, use the REST API, an SDK, or a client that sends request headers.
 
+#### Share a release decision between ChatGPT and Claude Code
+
+Use a new, empty Space on Mirabase Cloud. For a project, give a teammate edit access to that Space and have them approve Claude Code with their own account. For personal work, approve both connections yourself. They will act as the same person.
+
+Connect ChatGPT as above at `https://api.mirabase.io/mcp`. For Claude Code, run `claude mcp add --transport http mirabase https://api.mirabase.io/mcp/full` in the project, then choose Authenticate under `/mcp`. On each [approval](#sign-in-on-mirabase-cloud), select only that Space and the read and write permissions. This works without hooks. Each app's private memory stays separate.
+
+Ask ChatGPT to call `mira_list_spaces` and check the Space ID. Replace `SPACE_ID` below with that ID in both apps. Share only the decision you approved. Keep transcripts and credentials out of the file.
+
+1. **ChatGPT.** “Call `mira_save` with `kind: "file"`, `space: "SPACE_ID"` and path `/decisions/release.md`. Save just the sentence ‘The release is on Friday.’ Show the Space ID and `version_id`.”
+2. **Claude Code.** “Use `space_id: "SPACE_ID"` and path `/decisions/release.md` for every call. Use `mira.files.read` with `view: "meta"` to get `file.etag`, then read the text. If it says Friday, change Friday to Monday with `mira.files.edit`, passing that ETag as `if_match`. Show the new `version_id`.”
+3. **A fresh ChatGPT conversation.** Choose Mirabase again. “Call `mira_read` with `ref: "/decisions/release.md"` and `space: "SPACE_ID"`. When is the release? Cite the path and version.” Check that the answer says Monday and the version matches Claude Code's receipt.
+
+For later edits in ChatGPT, read again and pass that `version_id` as `if_match` to `mira_save`. A stale edit returns `412 precondition_failed`. Reread and review the newer decision before trying again. Only a fresh read confirms what the file says now.
+
+The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks these tool calls and denies a nonmember access. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
+
 ### All clients on this machine
 
 The installer finds the clients installed on the machine and adds a `mirabase` entry to each one's own config file. With Node.js 22 or newer, `npx` fetches it from npm:
