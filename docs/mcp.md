@@ -677,15 +677,22 @@ Use a new, empty Space on Mirabase Cloud. For a project, give a teammate edit ac
 
 Connect ChatGPT as above at `https://api.mirabase.io/mcp`. For Claude Code, run `claude mcp add --transport http mirabase https://api.mirabase.io/mcp/full` in the project, then choose Authenticate under `/mcp`. On each [approval](#sign-in-on-mirabase-cloud), select only that Space and the read and write permissions. This works without hooks. Each app's private memory stays separate.
 
-Ask ChatGPT to call `mira_list_spaces` and check the Space ID. Replace `SPACE_ID` below with that ID in both apps. Share only the decision you approved. Keep transcripts and credentials out of the file.
+Check the account on each approval screen. On the console's **Agents** page, verify that each connection has read and write access to just the chosen Space. Use its ID for `SPACE_ID` in both apps.
+
+- **ChatGPT.** Call `mira_list_spaces` with `{}`. Expect only that Space ID, `truncated: false`, `mira_save` in its `writable_tools` and no `writes_blocked`. The lean tools have no identity lookup.
+- **Claude Code.** Call `mira.whoami`. Check the `principal` and look for `knowledge:write` in `effective_capabilities`. Call `mira.files.list` with `space_id: "SPACE_ID"` to confirm you can read the empty Space.
+
+Stop if either check fails. Run step 1 only once in a new Space. Repeating it without `if_match` can replace an existing file. Keep identity responses, transcripts and credentials out of the file.
+
+If either write returns a proposal (`saved_as: "proposal"` or `applied: false`), stop and wait for review. After approval, read the file again to confirm the published version.
 
 1. **ChatGPT.** “Call `mira_save` with `kind: "file"`, `space: "SPACE_ID"` and path `/decisions/release.md`. Save just the sentence ‘The release is on Friday.’ Show the Space ID and `version_id`.”
-2. **Claude Code.** “Use `space_id: "SPACE_ID"` and path `/decisions/release.md` for every call. Use `mira.files.read` with `view: "meta"` to get `file.etag`, then read the text. If it says Friday, change Friday to Monday with `mira.files.edit`, passing that ETag as `if_match`. Show the new `version_id`.”
+2. **Claude Code.** Replace `FIRST_VERSION` with the version ID from step 1. “Use `space_id: "SPACE_ID"` and path `/decisions/release.md`. Call `mira.files.read` with `view: "meta"` for `file.etag`, then read the text. Stop unless the ETag is the quoted `FIRST_VERSION`, the text has the same version and it says Friday. Change Friday to Monday with `mira.files.edit`, passing the ETag as `if_match`. Show `previous_version_id` and `version_id`.” The previous version should match step 1 and the new one should differ.
 3. **A fresh ChatGPT conversation.** Choose Mirabase again. “Call `mira_read` with `ref: "/decisions/release.md"` and `space: "SPACE_ID"`. When is the release? Cite the path and version.” Check that the answer says Monday and the version matches Claude Code's receipt.
 
 For later edits in ChatGPT, read again and pass that `version_id` as `if_match` to `mira_save`. A stale edit returns `412 precondition_failed`. Reread and review the newer decision before trying again. Only a fresh read confirms what the file says now.
 
-The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks these tool calls and denies a nonmember access. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
+The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks the file round trip, a stale save and denial of access to a nonmember. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
 
 ### All clients on this machine
 
