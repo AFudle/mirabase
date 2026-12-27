@@ -316,7 +316,7 @@ entries, then do steps 4 to 6.
    ([Numbering](../apps/mirabase-engine/src/migrations/README.md#numbering)); otherwise it waits for the next minor
    version. Give each pick only its own changelog entry: Git may merge entries of other changes into `CHANGELOG.md`.
    When the author of a fix is not a maintainer, end the message of the pick with a `Co-authored-by` line for them: the
-   release notes list the contributors from those lines.
+   release notes of a branch cut from v0.12.0 or older list the contributors only from those lines.
 2. The daily jobs that watch the Alpine and Node.js pins look only at `main`. On the branch, run
    `node scripts/quality/apk-pins-refresh.mjs --write`, which moves the Alpine pins, and
    `node scripts/quality/node-security-pin.mjs`, which only checks: when it names a newer Node.js security release, move
