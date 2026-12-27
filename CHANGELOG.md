@@ -38,6 +38,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- CLI: when unreadable `.mirabaseignore` rules in the Space block sync, `mirabase drain` now picks up a correction
+  even before the change feed reports it.
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
