@@ -55,17 +55,18 @@ async function setup(t, agents = [writer, reviewer]) {
 
   let principals = 0;
   let keys = 0;
+  let spaceId = "col_acme";
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const part of req) text += part;
     const action = `${req.method} ${decodeURIComponent(req.url)}`;
     if (req.headers.authorization !== "Bearer admin-secret") return res.writeHead(401).end();
     res.setHeader("Content-Type", "application/json");
-    if (action === "GET /v2/spaces/ext:acme-web") return res.end(JSON.stringify({ id: "col_acme" }));
+    if (action === "GET /v2/spaces/ext:acme-web") return res.end(JSON.stringify({ id: spaceId }));
     appendFileSync(trace, `${JSON.stringify({ action, body: text && JSON.parse(text) })}\n`);
     if (action === "POST /v2/principals") return res.writeHead(201).end(JSON.stringify({ id: `prn_${++principals}` }));
     if (action === "POST /v2/api-keys") return res.writeHead(201).end(JSON.stringify({ id: `key_${++keys}`, token: `agent-secret-${keys}` }));
-    if (action.startsWith("PUT /v2/spaces/col_acme/members/")) return res.end("{}");
+    if (action.startsWith(`PUT /v2/spaces/${spaceId}/members/`)) return res.end("{}");
     if (action.startsWith("DELETE /v2/api-keys/")) {
       if (existsSync(join(home, "fail-revoke"))) return res.writeHead(503).end("admin-secret");
       return res.end(JSON.stringify({ id: req.url.split("/").at(-1) }));
@@ -96,7 +97,7 @@ async function setup(t, agents = [writer, reviewer]) {
     }
     return result.output;
   }
-  return { home, state, events, run, url };
+  return { home, state, events, run, url, pointSpaceAt(id) { spaceId = id; } };
 }
 
 test("each agent gets its own named key for the resolved Space and keeps other servers", async (t) => {
@@ -155,6 +156,22 @@ test("an existing unmanaged Mirabase entry stops the whole batch before the firs
   const { run, events } = await setup(t, [writer, { ...reviewer, mcp_config: { mcpServers: { mirabase: other } } }]);
   assert.match(await run(["--all"], false), /--replace-mcp/);
   assert.deepEqual(events(), []);
+});
+
+test("a reused Space reference stops the batch before any change, even when a new agent comes first", async (t) => {
+  const { run, state, events, pointSpaceAt } = await setup(t, [reviewer, writer]);
+  await run(["--agent", "front"]);
+  const before = readFileSync(state, "utf8");
+  const calls = events();
+  pointSpaceAt("col_other");
+  for (const args of [["--all"], ["--all", "--rotate"], ["--agent", "front"], ["--agent", "review", "--read-only"]]) {
+    assert.match(await run(args, false), /Space id changed/);
+    assert.deepEqual(events(), calls);
+    assert.equal(readFileSync(state, "utf8"), before);
+  }
+  pointSpaceAt("col_acme");
+  await run(["--all"]);
+  assert.deepEqual(events().filter((e) => e.action === "update").map((e) => e.id), ["front", "review"]);
 });
 
 test("rotation revokes the replacement on failure and the old key only after a successful update", async (t) => {

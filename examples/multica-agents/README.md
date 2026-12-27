@@ -65,8 +65,12 @@ get a cursor from `GET /v2/spaces/{space_id}/changes?actor_id=<principal id>` be
 then repeat with `&cursor=<cursor>` afterwards. Check `actor_display_name` and
 `written_by.writer_name`. See [Multica](../../docs/mcp.md#multica) for the manual setup and skills.
 
-Running the same command again skips connected IDs. To replace one key, add `--rotate`
-and keep the original Space, URL and role flags.
+Running the same command again skips connected IDs, but still looks up the Space. Before changing
+anything, the script compares its ID with every saved connection for that engine URL and Space
+reference, including teammates added in separate runs. Only `--dry-run` skips the lookup.
+If `default` or an external reference now points elsewhere, the batch stops. Check the saved
+Space IDs and restore the intended reference before retrying. To move the team, review and revoke
+the old access first. To replace one key, add `--rotate` and keep the original Space, URL and role flags.
 
 ```sh
 node connect.mjs --space default --admin-key-file "$ADMIN" --agent FRONTEND_ID --rotate

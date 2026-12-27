@@ -118,7 +118,6 @@ async function provision(agent, options, spaceId, request, records) {
     records.set(id, record);
     save(records);
   }
-  check(record.spaceId === spaceId, `${id}: the Space id changed. Check the saved connection.`);
   const revoke = async () => {
     await request("DELETE", "api-keys/" + encodeURIComponent(record.revoke));
     delete record.revoke;
@@ -179,7 +178,7 @@ async function run(options) {
       continue;
     }
     if (record?.keyId && !options.rotate) {
-      console.log(`${id}: already connected.`);
+      console.log(`${id}: skip saved connection.`);
       continue;
     }
     const agent = readAgent(id, options["replace-mcp"]);
@@ -190,9 +189,16 @@ async function run(options) {
     console.log(`${id}: ${action} (${options.role}) in ${options.space}.`);
     selected.push(agent);
   }
-  if (options["dry-run"] || !selected.length) return;
+  if (options["dry-run"]) return;
   const request = client(options);
   const space = await request("GET", "spaces/" + encodeURIComponent(options.space));
+  // A reused external ID or a different default can split a team across Spaces. Include agents
+  // skipped above and teammates connected in separate runs, before the first change in this batch.
+  for (const record of records.values()) {
+    if (record?.api === options.api && record.space === options.space) {
+      check(record.spaceId === space.id, "The Space id changed. Check the saved connections before continuing.");
+    }
+  }
   for (const agent of selected) {
     await provision(agent, options, space.id, request, records);
   }
