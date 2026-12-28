@@ -437,7 +437,10 @@ describe("file → memory sync matrix", () => {
   }, 120_000)
 })
 
-test.each(["Monday", "Friday"])("undo checks the old quote after the file publishes a %s launch", async (day) => {
+test.each([
+  { action: "undo", day: "Monday" }, { action: "undo", day: "Friday" },
+  { action: "restore", day: "Monday" }, { action: "restore", day: "Friday" },
+])("$action checks the old quote after the file publishes a $day launch", async ({ action, day }) => {
   const o = await open({ ...ENV, MIRABASE_MEMORY_EVIDENCE: "on", MIRABASE_KNOWLEDGE_MAP: "on" })
   const path = "/launch.md"
   const quote = "The release is on Friday."
@@ -447,22 +450,31 @@ test.each(["Monday", "Friday"])("undo checks the old quote after the file publis
   const route = `/v2/knowledge/items/${encodeURIComponent(`fact:${fact.id}`)}?view=evidence`
   const evidence = async () => ((await ok(o, "GET", route))["evidence"] as Json[])[0]
   expect(await evidence()).toMatchObject({ quote, stale: false, char_start: 0 })
-  const correct = () => ok(o, "POST", `/v2/memories/${encodeURIComponent(fact.id)}/correct`, { text: "The release is on Tuesday." })
-  const undo = (replacement: Json) => ok(o, "POST", `/v2/memories/${encodeURIComponent(String(replacement["id"]))}/undo`)
-  const replacement = await correct()
+  const memory = `/v2/memories/${encodeURIComponent(fact.id)}`
+  const hide = async () => {
+    if (action === "restore") {
+      expect(await ok(o, "DELETE", memory + "?mode=forget")).toMatchObject({ restorable: true })
+      expect((await call(o, "GET", memory)).status).toBe(404)
+      return memory + "/restore"
+    }
+    const replacement = await ok(o, "POST", memory + "/correct", { text: "The release is on Tuesday." })
+    return `/v2/memories/${encodeURIComponent(String(replacement["id"]))}/undo`
+  }
+  const bringBack = await hide()
 
-  // The correction hides the original evidence from publication. Undo before extraction catches up.
+  // Publication skips retired rows. Bring the fact back before extraction catches up.
   const { version } = await write(o, path, `# Launch 📆\n\nThe release is on ${day}.`)
   const published = async () => (await o.fixture.admin.query("SELECT 1 FROM entries WHERE id = $1 AND current_version_id = $2", [entry, version])).rows.length === 1
   for (let step = 0; step < 30 && !await published(); step++) expect(await processOneJob(o.fixture.engine)).toBe(true)
   expect(await published()).toBe(true)
-  await undo(replacement)
+  if (action === "restore") expect((await call(o, "GET", memory)).status).toBe(404)
+  await ok(o, "POST", bringBack)
   const restored = await evidence()
   if (day === "Monday") {
     expect(restored).toMatchObject({ entry_id: entry, quote, stale: true })
     expect(restored).not.toHaveProperty("char_start")
-    // Correcting and undoing once more must not bring an already stale quote back to life.
-    await undo(await correct())
+    // Repeating the operation must not bring an already stale quote back to life.
+    await ok(o, "POST", await hide())
     expect(await evidence()).toMatchObject({ entry_id: entry, quote, stale: true })
   } else {
     expect(restored).toMatchObject({ version_id: version, quote, stale: false, char_start: [..."# Launch 📆\n\n"].length })

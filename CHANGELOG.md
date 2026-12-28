@@ -63,10 +63,10 @@ Template for each release. Keep the headings in this order and leave out the emp
   entries with non-retryable `invalid_response`, and failing with `upload_incomplete` when a requested part is missing),
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
+- Undoing a correction or restoring a forgotten memory after a file edit now marks a removed quote as stale.
+  Previously the old quote could appear current until the next extraction.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
-- Undoing a memory correction after a file edit now marks a removed quote as stale, even if the next extraction
-  has not run yet. Previously the old quote could appear current.
 - MCP: `mira_forget` no longer says that a forgotten account memory can be restored, since forgetting one erases it
   for good. Its reply says so and carries `restorable: false`, and the descriptions of `mira_forget`,
   `mira.memory.forget` and `mira.memory.restore`, the forget line in the instructions and the docs name the exception
