@@ -68,6 +68,14 @@ test("context flags the published passage carrying the old date while a file edi
 
     await ok(await send(world, "POST", `/v2/entries/${entry}/reprocess`), 202)
     expect(await item("周二发布")).toEqual(indexed)
+    await processUntilIdle(fixture.engine)
+    const reprocessed = await item("周二发布")
+    expect(reprocessed.version_id).not.toBe(indexed.version_id)
+    expect(reprocessed.flags?.some((flag) => flag.type === "stale")).not.toBe(true)
+    await world.files.write(path, "周三发布。\n" + "Nothing else here. ".repeat(5_000))
+    const pendingAgain = await item("周二发布")
+    expect(pendingAgain.version_id).toBe(reprocessed.version_id)
+    expect(pendingAgain.flags ?? []).toContainEqual({ type: "stale" })
   } finally {
     await fixture.close()
   }
