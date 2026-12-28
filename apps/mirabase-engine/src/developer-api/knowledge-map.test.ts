@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs"
 
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
 import { countContextTokens } from "../adapters/context-tokenizer.js"
@@ -9,6 +9,7 @@ import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, requestStatementsOf } from "../testing/round-trips.js"
 import { resolveDeveloperApiConfig } from "./config.js"
+import * as knowledge from "../cloud-api/knowledge-view.js"
 import { mapRequestBudget } from "../cloud-api/mcp/developer-tools.js"
 import { LLMS_TXT_KNOWLEDGE } from "../cloud-api/resources/developer-llms-knowledge.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
@@ -509,6 +510,47 @@ describe("agents", () => {
     expect(await called(at, "mira.knowledge.aggregate", { space_id: TREE_SPACE, entry_id: table?.entry_id, op: "sum", column: "units" })).toMatchObject({ value: "22" })
     const evidence = await called(at, "mira.knowledge.get", { id: (facts["data"] as FactItem[])[0]?.id, view: "evidence" })
     expect((evidence["evidence"] as unknown[]).length).toBe(2)
+  })
+
+  test("semantic results count and cite only files that still support the date", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const date = "Releases ship on 2026-10-03"
+    await write(at, "/plan.md", `# Plan\n\n${date}.\n`)
+    await write(at, "/calendar.md", `# Calendar\n\n${date}.\n`)
+    const search = async () => (await ok<{ data: FactItem[] }>(await send(at, "GET", `${ITEMS}?query=release%20ship%20date&type=fact`))).data
+    const before = factByText(await search(), date)
+    expect(before.sources).toEqual({ files: 2, independent: 2 })
+    const { evidence } = await ok<{ evidence: { path: string; evidence_id: string }[] }>(
+      await send(at, "GET", `/v2/knowledge/items/${encodeURIComponent(before.id)}?view=evidence`),
+    )
+    // Edit the elected representative, whichever id the database chose.
+    const change = evidence.find((row) => row.evidence_id === before.evidence_ref)
+    const other = evidence.find((row) => row.evidence_id !== before.evidence_ref)
+    if (!change || !other) throw new Error("expected two sources for the same date")
+    const edit = async (path: string) => ok(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(path)}`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+      body: "Releases ship on 2026-10-19.\n",
+    }))
+    await edit(change.path)
+    const pending = factByText(await search(), date)
+    expect.soft(pending.sources).toEqual({ files: 1, independent: 1 })
+    expect.soft(pending.memory_id).not.toBe(before.memory_id)
+    expect.soft(pending.evidence_ref).toBe(other.evidence_id)
+    await processUntilIdle(at.fixture.engine)
+    expect(factByText(await search(), date).evidence_ref).toBe(other.evidence_id)
+    // A second edit can land after grouping but before the final representative read.
+    const read = knowledge.withFactDetails
+    const details = vi.spyOn(knowledge, "withFactDetails").mockImplementationOnce(async (...args) => {
+      await edit(other.path)
+      return read(...args)
+    })
+    try {
+      expect(await search()).toEqual([])
+      expect(details).toHaveBeenCalledOnce()
+    } finally {
+      details.mockRestore()
+    }
+    expect(await search()).toEqual([])
   })
 
   test("items?query= runs the search pipeline and maps hits to facts, tables and passages", async () => {

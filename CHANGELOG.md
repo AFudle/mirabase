@@ -73,7 +73,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   repeated file edits and re-imports after undo within 24 hours write the file instead of replaying an old response.
 - Search omits a file's confirmed statements while an edit waits to publish. Search, context and answer
   also omit a statement when any of its supporting quotes goes stale, even if another quote survives.
-  Context packs stop counting the edited file as independent support for the old statement.
+  Context packs and semantic knowledge searches stop counting the edited file as independent
+  support for the old statement. Semantic searches cite a file that still supports it.
   Review and historical reads remain available (#691).
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
   step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports

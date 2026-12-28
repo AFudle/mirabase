@@ -234,11 +234,12 @@ type FactGroupRow = {
 /**
  * One statement: the statement groups of document facts the caller can read in the Space (`visibleFactRowsSql`, the
  * fact branch of `GET /v2/memories/{id}`), grouped like `GET /v2/memories` with dreaming on: the same statement in the
- * same cell is one group, represented by its smallest visible id, with the visible members' entries.
+ * same cell is one group, represented by its smallest visible id, with the visible members' entries. Semantic
+ * search also requires current support before choosing that id or counting any of the members.
  */
-async function readFactGroups(engine: Engine, auth: AuthContext, spaceId: string, filter: { readonly q?: string }): Promise<readonly FactGroupRow[]> {
+async function readFactGroups(engine: Engine, auth: AuthContext, spaceId: string, filter: { readonly q?: string; readonly currentSupport?: boolean }): Promise<readonly FactGroupRow[]> {
   const params: unknown[] = []
-  const visible = visibleFactRowsSql(params, auth, { spaceId })
+  const visible = visibleFactRowsSql(params, auth, { spaceId, currentSupport: filter.currentSupport === true })
   const clauses = [
     "vis.cell = 'project'", `vis.status = ANY($${params.push([...FACT_STATUSES])}::text[])`,
     `${documentSourceSql(params, auth, "vis.entry_id")} = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])`,
@@ -311,10 +312,10 @@ type FactDetailRow = VisibleFactRow & {
 }
 
 /** One statement: the representatives on a page, re-read through `visibleFactRowsSql` with their quote and dates. */
-async function readFactDetails(engine: Engine, auth: AuthContext, spaceId: string, ids: readonly string[]): Promise<ReadonlyMap<string, FactDetailRow>> {
+async function readFactDetails(engine: Engine, auth: AuthContext, spaceId: string, ids: readonly string[], currentSupport: boolean): Promise<ReadonlyMap<string, FactDetailRow>> {
   if (ids.length === 0) return new Map()
   const params: unknown[] = []
-  const visible = visibleFactRowsSql(params, auth, { spaceId, memoryIds: ids })
+  const visible = visibleFactRowsSql(params, auth, { spaceId, memoryIds: ids, currentSupport })
   const tenant = `$${params.push(auth.tenant_id)}`
   const rows = await scopeEngine(engine, auth).db.query<FactDetailRow>(
     `/* knowledge-fact-details */ SELECT vis.*, ${utcTimestampText("src.occurred_at")} AS occurred_at,
@@ -670,6 +671,8 @@ export type KnowledgeItem = KnowledgeFactItem | KnowledgeTable | KnowledgeAttent
 
 export type ItemsQuery = {
   readonly type: "fact" | "table" | "attention"
+  /** Only semantic retrieval requires the current search support check. */
+  readonly currentSupport?: boolean
   readonly attention?: AttentionKind
   readonly q?: string
   readonly figures?: boolean
@@ -686,7 +689,7 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
 }> {
   switch (query.type) {
     case "fact": {
-      const [docRows, groups] = await Promise.all([readDocs(engine, auth, spaceId), readFactGroups(engine, auth, spaceId, { ...(query.q === undefined ? {} : { q: query.q }) })])
+      const [docRows, groups] = await Promise.all([readDocs(engine, auth, spaceId), readFactGroups(engine, auth, spaceId, query)])
       const folded = foldingOf(docsOf(docRows, distillAvailability(engine)))
       const inTopic = query.topic === undefined ? undefined
         : new Set(knowledgeTopicsEnabled(engine.env)
@@ -773,15 +776,16 @@ function withAttentionPaths(item: KnowledgeAttentionItem, paths: ReadonlyMap<str
 
 /** The fact items of a page, re-read through the fact predicate. A representative gone since the grouping is dropped. */
 export async function withFactDetails(
-  engine: Engine, auth: AuthContext, spaceId: string, groups: readonly FactGroup[], options: { readonly files?: boolean } = {},
+  engine: Engine, auth: AuthContext, spaceId: string, groups: readonly FactGroup[], options: { readonly files?: boolean; readonly currentSupport?: boolean } = {},
 ): Promise<readonly KnowledgeFactItem[]> {
-  const details = await readFactDetails(engine, auth, spaceId, groups.map((group) => group.id))
+  const details = await readFactDetails(engine, auth, spaceId, groups.map((group) => group.id), options.currentSupport === true)
   // The group's entries are its readable members' sources (`readFactGroups`), so their paths are the caller's to see.
   const fileIds = options.files === true ? [...new Set(groups.flatMap((group) => group.entry_ids.toSorted().slice(0, TOPIC_FACT_FILES)))] : []
   const paths = fileIds.length === 0 ? new Map<string, { readonly path: string }>() : await readEntryPaths(scopeEngine(engine, auth).db, auth.tenant_id, fileIds)
   return groups.flatMap((group) => {
     const detail = details.get(group.id)
-    if (detail === undefined) return []
+    // A worker can reuse the representative's id for a different statement after grouping.
+    if (detail === undefined || (options.currentSupport && detail.statement_key !== group.statement_key)) return []
     const quote = quoteOf(detail)
     return [{
       id: knowledgeItemId({ type: "fact", memoryId: group.id }), type: "fact" as const, memory_id: group.id, text: detail.text, kind: detail.kind,

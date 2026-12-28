@@ -72,7 +72,7 @@ export async function knowledgeSemanticItems(
   const wantFacts = input.types.includes("fact") && memories.length > 0
   const hitEntries = [...new Set(found.data.map((hit) => hit.entry_id))]
   const [listed, tables] = await Promise.all([
-    wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, { type: "fact", sort: "sources" }) : undefined,
+    wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, { type: "fact", sort: "sources", currentSupport: true }) : undefined,
     input.types.includes("table") || input.types.includes("passage") ? readKnowledgeTables(engine, auth, input.spaceId, hitEntries) : [],
   ])
   const groupOf = new Map<string, FactGroup>()
@@ -110,7 +110,7 @@ export async function knowledgeSemanticItems(
   }
   if (wantFacts) for (const memory of memories) pushFact(memory.id)
 
-  const facts = new Map((await withFactDetails(engine, auth, input.spaceId, groups)).map((item) => [item.memory_id, item]))
+  const facts = new Map((await withFactDetails(engine, auth, input.spaceId, groups, { currentSupport: true })).map((item) => [item.memory_id, item]))
   const items = order.flatMap((slot): SearchItem[] => {
     if ("item" in slot) return [slot.item]
     const fact = facts.get(slot.fact)
