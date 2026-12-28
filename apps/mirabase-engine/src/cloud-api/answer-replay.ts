@@ -14,9 +14,9 @@ import { pendingFileEditSql, replacedTextSql } from "../db/replaced-text-sql.js"
  * the model.
  *
  * A replay is served only if the caller may still see it. Spaces are resolved with current read access and must include
- * every Space recorded with the answer. Every cited entry must be readable, not in the trash and not superseded
- * (`superseded_by`), and the cited version must still be the current version. For current reads a pending file edit
- * must not have replaced the cited bytes. Every distilled fact used must still
+ * every Space recorded with the answer. Every recorded entry must be readable, not in the trash and not superseded
+ * (`superseded_by`), and the recorded version must still be the current version. For current answers a pending file
+ * edit must not have replaced any passage the model read. Every distilled fact used must still
  * exist and not be `deleted`. Otherwise the request is answered and charged anew.
  *
  * Purge, Space deletion, every memory write and the approval or undo of a dreaming run clear all replays of the tenant
@@ -26,7 +26,7 @@ import { pendingFileEditSql, replacedTextSql } from "../db/replaced-text-sql.js"
 export type AnswerReplayRefs = {
   /** Spaces resolved when the answer was produced. */
   readonly spaces: readonly string[]
-  /** Cited entries and versions. */
+  /** For current answers, one pair per passage the model read. */
   readonly versions: readonly { readonly entry_id: string; readonly version_id: string }[]
   /** Distilled facts (memories) used. */
   readonly facts: readonly string[]
