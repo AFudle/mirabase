@@ -254,6 +254,40 @@ def test_a_question_that_is_not_stored_yet_gets_its_context_at_the_end(server):
     assert len(server.to("POST", CONTEXT)) == 2
 
 
+def test_an_unstored_question_repeated_after_an_answer_gets_fresh_context(server):
+    reads(server, 2)
+    memory = memory_for(server)
+    assert found(memory.get(input="When?")) == [1]
+    memory.put(user("When?"))
+    memory.put(ChatMessage(role="assistant", content="Friday."))
+    history = as_json(memory.get_all())
+    second = memory.get(input="When?")
+    assert found(second) == [1, 2]
+    assert found([second[0]]) == [1] and found([second[-1]]) == [2]
+    assert as_json(memory.get(input="When?")) == as_json(second)
+    assert as_json(memory.get_all()) == history
+    assert len(server.to("POST", CONTEXT)) == 2
+
+
+@pytest.mark.parametrize("field", [None, "tool_calls", "function_call"])
+def test_storing_a_tool_call_and_result_does_not_start_another_turn(server, field):
+    reads(server, 2)
+    memory = memory_for(server)
+    memory.put(user("When?"))
+    requests = [memory.get(input="When?")]
+    call, result = step(1, 1)
+    if field:
+        tool = {"name": "look", "arguments": "{}"}
+        kwargs = {field: [{"id": "call_1_1", "function": tool}] if field == "tool_calls" else tool}
+        call = ChatMessage(role="assistant", content="Looking up.", additional_kwargs=kwargs)
+    for message in (call, result):
+        memory.put(message)
+        requests.append(memory.get(input="When?"))
+    assert_each_starts_with_the_one_before(requests)
+    assert [found(request) for request in requests] == [[1], [1], [1]]
+    assert len(server.to("POST", CONTEXT)) == 1
+
+
 def test_images_stay_and_stored_messages_are_not_changed(server):
     reads(server, 1)
     memory = memory_for(server)

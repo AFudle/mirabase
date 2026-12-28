@@ -47,6 +47,16 @@ def context_block(pack: dict[str, Any]) -> str:
     return f"<mirabase_context>\n{_ANGLE.sub('&lt;', text)}\n</mirabase_context>"
 
 
+def _is_reply(message: ChatMessage) -> bool:
+    """An assistant request to call a tool still belongs to the current turn."""
+    return (
+        _ROLES.get(message.role) == "assistant"
+        and not any(block.block_type == "tool_call" for block in message.blocks)
+        and not message.additional_kwargs.get("tool_calls")
+        and not message.additional_kwargs.get("function_call")
+    )
+
+
 def _still_the_same(before: Sequence[ChatMessage], after: Sequence[ChatMessage]) -> list[int]:
     """The places at which a history that was set anew certainly has the message it had."""
     old, new = ([(message.role, message.content or "") for message in history] for history in (before, after))
@@ -192,8 +202,9 @@ class MirabaseMemory(Memory):
         }
         question = history
         newest = max(turns, default=None)
-        if isinstance(input, str) and (newest is None or turns[newest][2] != input):
+        if isinstance(input, str) and (newest is None or turns[newest][2] != input or _is_reply(history[-1])):
             # Agents store the question before they ask for the messages, and most chat engines after.
+            # Once the assistant has answered, even the same words can be a new question.
             newest = len(history)
             turns[newest] = (self.session_id, flushed + newest, input)
             question = [*history, ChatMessage(role=MessageRole.USER, content=input)]

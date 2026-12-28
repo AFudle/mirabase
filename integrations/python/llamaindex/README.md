@@ -82,7 +82,8 @@ for, and puts the same text back there in every later request. What to know:
   dropped or you call `memory.reset()`.
 - Chat engines that store the question only after the answer (`ContextChatEngine`, `CondensePlusContextChatEngine`) get
   the context as a separate user message before the question. It moves into the question's message in the next request,
-  so what is cached then ends just before that question.
+  so what is cached then ends just before that question. Asking the same question after a reply reads fresh context.
+  Repeated calls during a tool loop reuse the context for that turn.
 - With a plain `Memory`, set `insert_method="user"`: the system message stays the same, but the context of earlier
   questions is not put back, so the cache still ends at the previous question.
 
