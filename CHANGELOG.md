@@ -56,6 +56,9 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- Knowledge items now take the short quote and `dates.stated_date` from the sentence identified by `evidence_ref`.
+  When a fact cited two sentences in one file and an edit removed the first, the item could still show that sentence
+  and its date while pointing to the surviving one (#682).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
