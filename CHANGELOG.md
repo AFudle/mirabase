@@ -59,7 +59,7 @@ Template for each release. Keep the headings in this order and leave out the emp
   step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports
   the full sentence as a new memory, and a cut one saved earlier stays until you forget it.
 - Memory: when a quoted sentence occurs more than once and its position is ambiguous, knowledge evidence keeps the
-  quote and version and omits the offsets and surrounding text. This avoids citing the wrong section after an edit.
+  quote and version and omits the offsets and surrounding text. This avoids citing the wrong section on extraction or after an edit.
 - Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.

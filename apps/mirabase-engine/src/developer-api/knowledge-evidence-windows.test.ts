@@ -213,6 +213,31 @@ test("a repeated quote in one passage has no position, while a unique quote in i
   expect(await evidenceOf(at, unique)).toMatchObject({ char_start: [...prefix].length, window_before: prefix })
 }, 120_000)
 
+test("two extraction windows citing the same words cannot lend each other a section", async () => {
+  const quote = "The release is on Monday 🗓."
+  const archived = "# Archived plan 📝"
+  const approved = "# Approved plan ✅"
+  const history = "The archived plan used Monday."
+  const decision = "The approved plan sets Monday."
+  const at = await open({
+    configured: true,
+    async extractFacts(prompt) {
+      const event = promptEvent(prompt)
+      const statement = event.text.includes(approved) ? decision : history
+      const memoryFacts = [{ id: "date", kind: "decision", statement, sources: [{ rawEventId: event.id, quote }] }]
+      return { kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) }
+    },
+  })
+  const middle = "Background for the release team.\n".repeat(205)
+  const entry = await write(at, "/plans.md", `${archived}\n\n${quote}\n\n${middle}\n${approved}\n\n${quote}`)
+  for (const statement of [decision, history]) {
+    const row = await evidenceOf(at, statement)
+    expect(row).toMatchObject({ entry_id: entry, quote, stale: false })
+    expectUnlocated(row)
+  }
+  expect(await mcpEvidence(at, decision)).not.toContain(archived)
+})
+
 test("a repeated quote needs its extraction window to identify the right occurrence", async () => {
   const quote = "The release is on Monday 🗓."
   const archived = "# Archived plan 📝\n\n"
