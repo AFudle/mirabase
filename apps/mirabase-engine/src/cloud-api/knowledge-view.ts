@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import type { Queryable } from "@mirabase/database"
 
 import type { AuthContext } from "../access/auth/index.js"
-import { scopeEngine } from "../access/tenant-scope.js"
+import { engineInTransaction, scopeEngine } from "../access/tenant-scope.js"
 import { knowledgeTopicsEnabled } from "../developer-api/knowledge-topics-config.js"
 import { replacedTextSql } from "../db/replaced-text-sql.js"
 import type { Engine } from "../engine.js"
@@ -54,13 +54,20 @@ export const KNOWLEDGE_STATEMENT_TIMEOUT_MS = 5_000
 /** PostgreSQL's code for a statement cancelled by `statement_timeout`. */
 const QUERY_CANCELED = "57014"
 
+/** A transaction already configured by boundedRead for all statements of one fact read. */
+type KnowledgeSnapshot = { readonly snapshot: Queryable }
+
 /**
- * One Space-wide statement on its own connection, with the timeout above and without JIT: these statements pass
+ * A Space-wide statement runs in its own transaction unless a fact read supplies its configured snapshot.
+ * Both apply the timeout above and turn off JIT. These statements pass
  * `jit_above_cost` because of the row-security subplans, and compiling them costs more than running them (measured on a
  * 10,000-document Space: 1.7 s with JIT, 0.45 s without). Both settings are local to the transaction.
  */
-async function boundedQuery<Row extends Record<string, unknown>>(engine: Engine, auth: AuthContext, sql: string, params: readonly unknown[]): Promise<readonly Row[]> {
-  return bounded(engine, auth, async (tx) => (await tx.query<Row>(sql, [...params])).rows)
+async function boundedQuery<Row extends Record<string, unknown>>(
+  engine: Engine | KnowledgeSnapshot, auth: AuthContext, sql: string, params: readonly unknown[],
+): Promise<readonly Row[]> {
+  const read = async (tx: Queryable) => (await tx.query<Row>(sql, [...params])).rows
+  return "snapshot" in engine ? read(engine.snapshot) : bounded(engine, auth, read)
 }
 
 /**
@@ -68,8 +75,16 @@ async function boundedQuery<Row extends Record<string, unknown>>(engine: Engine,
  * layer that cover a source's whole history; `timeoutMs` is for tests.
  */
 export async function bounded<T>(engine: Engine, auth: AuthContext, read: (tx: Queryable) => Promise<T>, timeoutMs = KNOWLEDGE_STATEMENT_TIMEOUT_MS): Promise<T> {
+  return boundedRead(engine, auth, read, { timeoutMs })
+}
+
+async function boundedRead<T>(
+  engine: Engine, auth: AuthContext, read: (tx: Queryable) => Promise<T>,
+  { timeoutMs = KNOWLEDGE_STATEMENT_TIMEOUT_MS, snapshot = false }: { timeoutMs?: number; snapshot?: boolean },
+): Promise<T> {
   try {
     return await scopeEngine(engine, auth).db.transaction(async (tx) => {
+      if (snapshot) await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
       await tx.query("SELECT set_config('statement_timeout', $1, TRUE), set_config('jit', 'off', TRUE)", [String(timeoutMs)])
       return read(tx)
     })
@@ -120,7 +135,7 @@ export type ExtractionState = "extracted" | "pending" | "failed" | "skipped" | "
  * One statement: the documents of a Space the caller can read, with what the map, the attention list and the folding
  * need. At most `KNOWLEDGE_COUNT_CAP + 1` rows, so counts are exact up to the cap.
  */
-async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[]): Promise<readonly DocRow[]> {
+async function readDocs(engine: Engine | KnowledgeSnapshot, auth: AuthContext, spaceId: string, entryIds?: readonly string[]): Promise<readonly DocRow[]> {
   const params: unknown[] = []
   const scope = entryVisibility(params, auth)
   const clauses = [
@@ -870,7 +885,7 @@ function windowReachBytes(window: number): number {
  * offsets instead of an error.
  */
 async function readEvidenceRows(
-  engine: Engine, auth: AuthContext,
+  engine: KnowledgeSnapshot, auth: AuthContext,
   input: { readonly spaceId: string; readonly statementKey: string; readonly locate: boolean; readonly window: number },
 ): Promise<readonly EvidenceRow[]> {
   const params: unknown[] = []
@@ -998,6 +1013,14 @@ export type KnowledgeFactDetail = KnowledgeFactItem & { readonly evidence?: read
 export async function readFactItem(
   engine: Engine, auth: AuthContext, memoryId: string, input: { readonly view: "summary" | "evidence"; readonly window: number },
 ): Promise<{ readonly item: KnowledgeFactDetail; readonly spaceId: string }> {
+  // Extraction can replace a fact under the same id between the evidence and details queries.
+  // Pin the visible group, every quote and its path to one read-only snapshot.
+  return boundedRead(engine, auth, (tx) => readFactSnapshot(engineInTransaction(engine, tx), auth, memoryId, input), { snapshot: true })
+}
+
+async function readFactSnapshot(
+  engine: Engine, auth: AuthContext, memoryId: string, input: { readonly view: "summary" | "evidence"; readonly window: number },
+): Promise<{ readonly item: KnowledgeFactDetail; readonly spaceId: string }> {
   const params: unknown[] = []
   const visible = visibleFactRowsSql(params, auth, { memoryIds: [memoryId] })
   const tenant = `$${params.push(auth.tenant_id)}`
@@ -1011,10 +1034,11 @@ export async function readFactItem(
   )).rows[0]
   if (own === undefined || own.space_id === null) throw itemNotFound()
   const spaceId = own.space_id
-  const [rows, docRows] = await Promise.all([
-    readEvidenceRows(engine, auth, { spaceId, statementKey: own.statement_key, locate: input.view === "evidence", window: input.window }),
-    readDocs(engine, auth, spaceId),
-  ])
+  const source = { snapshot: engine.db }
+  const rows = await readEvidenceRows(source, auth, {
+    spaceId, statementKey: own.statement_key, locate: input.view === "evidence", window: input.window,
+  })
+  const docRows = await readDocs(source, auth, spaceId)
   const memberIds = [...new Set(rows.map((row) => row.memory_id))]
   const representative = memberIds.toSorted()[0] ?? own.id
   const folded = foldingOf(docsOf(docRows, distillAvailability(engine)))
