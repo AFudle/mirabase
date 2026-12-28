@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, test } from "vitest"
 
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
-import { processUntilIdle } from "../ingest.js"
+import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
 import { MASKED_SENTENCE } from "../recall/directive-masking.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, statementsOf } from "../testing/round-trips.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
-import { FILE_ENV } from "./file-test-support.js"
+import { FILE_ENV, fileClient } from "./file-test-support.js"
 import { TREE_SPACE } from "./tree-test-support.js"
 
 // The windows of text around a quote (`GET /v2/knowledge/items/{id}?view=evidence`, `mira.knowledge.get`):
@@ -69,10 +69,10 @@ afterEach(async () => {
   opened = undefined
 })
 
-async function open(): Promise<Opened> {
+async function open(model: FactExtractor = distiller): Promise<Opened> {
   const fixture = await createApiKeyFixture({
     engineEnv: ENV, searchIndex: new FakeSearchIndex(), entryCentroidIndex: new FakeEntryCentroidIndex(),
-    parsers: textParsers(), classifier: scriptedClassifier(), engineOverrides: { distiller },
+    parsers: textParsers(), classifier: scriptedClassifier(), engineOverrides: { distiller: model },
   })
   await fixture.admin.query("UPDATE principals SET roles = ARRAY['tenant_admin'] WHERE id = 'principal-alice'")
   opened = { fixture, app: fixture.appWithEnv(ENV), admin: await fixture.seedKey({ principalId: "principal-alice" }) }
@@ -196,6 +196,72 @@ describe("forget requests mask evidence windows", () => {
     }
   })
 })
+
+function expectUnlocated(row: Evidence): void {
+  for (const field of ["char_start", "char_end", "window_before", "window_after"]) expect.soft(row).not.toHaveProperty(field)
+}
+
+test("a repeated quote in one passage has no position, while a unique quote in it still does", async () => {
+  const at = await open()
+  const repeated = "Bob joined in May"
+  const unique = "Carol joined in June"
+  const prefix = `${repeated}. 📝 ${repeated}. `
+  const entry = await write(at, "/same.md", prefix + unique)
+  const ambiguous = await evidenceOf(at, repeated)
+  expect(ambiguous).toMatchObject({ entry_id: entry, quote: repeated, stale: false })
+  expectUnlocated(ambiguous)
+  expect(await evidenceOf(at, unique)).toMatchObject({ char_start: [...prefix].length, window_before: prefix })
+}, 120_000)
+
+test("a repeated quote needs its extraction window to identify the right occurrence", async () => {
+  const quote = "The release is on Monday 🗓."
+  const archived = "# Archived plan 📝\n\n"
+  const approved = "# Approved plan ✅\n\n"
+  const prefix = archived + quote + "\n\n" + "Background for the release team.\n".repeat(205) + "\n" + approved
+  let calls = 0
+  const at = await open({
+    configured: true,
+    async extractFacts(prompt) {
+      calls += 1
+      const event = promptEvent(prompt)
+      const memoryFacts = event.text.includes(approved) ? [{
+        id: "release", kind: "decision", statement: quote, sources: [{ rawEventId: event.id, quote }],
+      }] : []
+      return { kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) }
+    },
+  })
+  const path = "/release.md"
+  const files = fileClient(at.app, () => at.admin.token)
+  const entry = await write(at, path, prefix + quote)
+  const original = await evidenceOf(at, quote)
+  expect(calls).toBe(2)
+  expect(original.char_start).toBe([...prefix].length)
+  expect(original.window_before.endsWith(approved)).toBe(true)
+
+  // Publish without waiting for the next distillation.
+  async function publish(text: string): Promise<Evidence> {
+    const { version_id } = await files.write(path, text)
+    for (let i = 0; i < 30; i++) {
+      const row = await at.fixture.admin.query("SELECT 1 FROM memory_provenance WHERE entry_id = $1 AND version_id = $2", [entry, version_id])
+      if (row.rows.length > 0) break
+      expect(await processOneJob(at.fixture.engine)).toBe(true)
+    }
+    const evidence = await evidenceOf(at, quote)
+    expect(evidence).toMatchObject({ entry_id: entry, version_id, quote, stale: false })
+    return evidence
+  }
+  expectUnlocated(await publish(archived + quote + "\n\n" + approved + quote))
+  const unique = await publish(archived + quote)
+  expect(unique).toMatchObject({ char_start: [...archived].length, char_end: [...(archived + quote)].length, window_before: archived })
+
+  const restore = `${SPACE}/files/revert?path=${encodeURIComponent(path)}`
+  const restored = await ok<{ latest_version_id: string }>(await send(at, "POST", restore, { version_id: original.version_id }))
+  await processUntilIdle(at.fixture.engine)
+  const reverted = await evidenceOf(at, quote)
+  expect(reverted).toMatchObject({ entry_id: entry, version_id: restored.latest_version_id, quote, stale: false })
+  expectUnlocated(reverted)
+  expect(calls).toBe(2)
+}, 120_000)
 
 describe("the cited text stays in the database", () => {
   test("a quote deep in a large document with multi-byte text: exact offsets and windows from a bounded read", async () => {

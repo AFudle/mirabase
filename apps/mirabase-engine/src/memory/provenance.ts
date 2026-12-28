@@ -27,8 +27,8 @@ import { deleteUnreferencedObservations, observationIdSql, PROVENANCE_OBSERVATIO
  * Where the quote is (core migration `x6-lineage`, architecture review 2026-12-11 X6): the quote text lives in
  * `observations` (one row per tenant, entry and quote hash), and a row names it (`observation_id`), the document its
  * byte range is in (`document_hash`, the content hash of that document's lineage artifact) and how the range was found
- * (`span_method`: `window` inside the distillation window the quote came from, `first_match` the first occurrence in
- * the document; NULL while the quote is not located). `facts.sources` still carries the quote as well, as a compatibility copy (phase C stops
+ * (`span_method`: `window` inside the distillation window the quote came from, `first_match` for a unique match in
+ * the document, NULL for a missing or ambiguous location). `facts.sources` still carries the quote as well, as a compatibility copy (phase C stops
  * that). Rows written before the migration, or by an older engine during a rolling upgrade, have NULL there and read as
  * before: the latest document of the version, the quote from `facts.sources`; `provenance-reconcile` fills them in.
  *
@@ -215,11 +215,21 @@ function documentHashSql(d: string): string {
 }
 
 /**
+ * A quote supports a memory wherever it occurs, but only a unique match identifies a passage. Return the one-based
+ * position, 0 for absent or -1 for ambiguous. Start one character past the first hit to catch overlapping matches.
+ * OFFSET 0 keeps PostgreSQL from repeating the search for each use of the position in the update.
+ */
+function quotePositionSql(text: string, quote: string): string {
+  return `(SELECT CASE WHEN pos > 0 AND strpos(substr(${text}, pos + 1), ${quote}) > 0 THEN -1 ELSE pos END
+             FROM (SELECT strpos(${text}, ${quote}) AS pos OFFSET 0) AS hit)`
+}
+
+/**
  * Completes the rows `syncFactProvenance` just wrote (X6 A4), in one statement:
  * - every quote they cite gets its observation (`observations`, `ON CONFLICT DO NOTHING`: the claim kernel may have
  *   written it already), and the row names it;
  * - the row records the document of its byte range and how the range was found; a quote with an anchor is looked up
- *   inside its window first, and only when it is not there keeps the first occurrence.
+ *   inside its window first. A repeated quote without a unique location keeps its evidence but no byte range.
  *
  * Rows already `retired` are left as they are. Rows of an entry being purged have no observation written.
  *
@@ -263,8 +273,12 @@ export async function anchorFactProvenance(
        SELECT p.memory_id, p.entry_id, p.quote_hash, d.content, d.document_hash,
               q.quote IS NOT NULL AS quoted,
               e.deletion_mode IS NOT DISTINCT FROM 'purge' AS purged,
-              CASE WHEN w.quote IS NOT NULL
-                   THEN strpos(substr(d.content, w.start_at + 1, w.end_at - w.start_at), w.quote) END AS in_window,
+              COALESCE(
+                CASE WHEN w.quote IS NOT NULL THEN
+                  NULLIF(${quotePositionSql("substr(d.content, w.start_at + 1, w.end_at - w.start_at)", "w.quote")}, 0) END,
+                CASE WHEN p.byte_start IS NOT NULL AND q.quote IS NOT NULL
+                          AND ${quotePositionSql("d.content", "q.quote")} < 0 THEN -1 END
+              ) AS in_window,
               w.start_at, w.quote AS window_quote
          FROM memory_provenance p
          JOIN entries e ON e.tenant = p.tenant AND e.id = p.entry_id
@@ -278,17 +292,18 @@ export async function anchorFactProvenance(
         WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = ANY($2::text[]) AND p.origin = 'source'
           AND p.state <> 'retired'${options.onlyUnanchored === true ? `
           AND (p.observation_id IS NULL OR p.document_hash IS NULL)` : ""}
+        OFFSET 0
      )
      UPDATE memory_provenance p
         SET observation_id = CASE WHEN l.quoted AND NOT l.purged
                                   THEN ${observationIdSql("p.tenant", "p.entry_id", "p.quote_hash")} ELSE p.observation_id END,
             document_hash = CASE WHEN l.content IS NULL THEN p.document_hash ELSE l.document_hash END,
-            byte_start = CASE WHEN l.in_window > 0
+            byte_start = CASE WHEN l.in_window < 0 THEN NULL WHEN l.in_window > 0
                               THEN octet_length(left(l.content, l.start_at + l.in_window - 1)) ELSE p.byte_start END,
-            byte_end = CASE WHEN l.in_window > 0
+            byte_end = CASE WHEN l.in_window < 0 THEN NULL WHEN l.in_window > 0
                             THEN octet_length(left(l.content, l.start_at + l.in_window - 1)) + octet_length(l.window_quote)
                             ELSE p.byte_end END,
-            span_method = CASE WHEN l.in_window > 0 THEN 'window'
+            span_method = CASE WHEN l.in_window < 0 THEN NULL WHEN l.in_window > 0 THEN 'window'
                                WHEN p.byte_start IS NOT NULL THEN 'first_match' END
        FROM located l
       WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = l.memory_id
@@ -336,8 +351,8 @@ const SUPPORTING = "('live', 'stale', 'trashed')"
  * The quote text is read from `facts.sources` (of the merged-in fact for an inherited row). A row whose quote is no
  * longer there is then looked up with the text of its observation (`observation_id`, core migration `x6-lineage`);
  * only a row found in neither is `stale`. The two give the same result whenever both hold the quote: the observation
- * is the same text under the same hash. Re-anchoring finds the first occurrence (`span_method = 'first_match'`); a
- * window position does not carry over to a new text.
+ * is the same text under the same hash. A window position does not carry over to a new text, so a quote that
+ * occurs more than once stays live without a position.
  */
 export async function reanchorEntryProvenance(
   db: Queryable,
@@ -371,8 +386,9 @@ export async function reanchorEntryProvenance(
         GROUP BY p.memory_id, p.quote_hash
      ), located AS (
        SELECT q.memory_id, q.quote_hash, q.quote, doc.content,
-              CASE WHEN q.quote <> '' THEN strpos(doc.content, q.quote) ELSE 0 END AS found_at
+              CASE WHEN q.quote <> '' THEN ${quotePositionSql("doc.content", "q.quote")} ELSE 0 END AS found_at
          FROM quoted q CROSS JOIN doc
+        OFFSET 0
      ), target AS (
        SELECT p.memory_id, p.quote_hash, COALESCE(l.found_at, 0) AS found_at, l.content, l.quote
          FROM memory_provenance p
@@ -383,9 +399,9 @@ export async function reanchorEntryProvenance(
         SET version_id = $3,
             byte_start = CASE WHEN t.found_at > 0 THEN octet_length(left(t.content, t.found_at - 1)) END,
             byte_end = CASE WHEN t.found_at > 0 THEN octet_length(left(t.content, t.found_at - 1)) + octet_length(t.quote) END,
-            state = CASE WHEN t.found_at > 0 THEN 'live' ELSE 'stale' END,
-            reason = CASE WHEN t.found_at > 0 THEN 'reanchored' ELSE 'version_switched' END,
-            state_changed_at = CASE WHEN p.state = (CASE WHEN t.found_at > 0 THEN 'live' ELSE 'stale' END)
+            state = CASE WHEN t.found_at <> 0 THEN 'live' ELSE 'stale' END,
+            reason = CASE WHEN t.found_at <> 0 THEN 'reanchored' ELSE 'version_switched' END,
+            state_changed_at = CASE WHEN p.state = (CASE WHEN t.found_at <> 0 THEN 'live' ELSE 'stale' END)
                                     THEN p.state_changed_at ELSE now() END
        FROM target t
       WHERE p.tenant = $1 AND p.entry_id = $2 AND p.memory_kind = 'fact' AND p.state IN ${SUPPORTING}
@@ -400,21 +416,22 @@ export async function reanchorEntryProvenance(
      ), target AS (
        SELECT p.memory_id, p.quote_hash, o.quote, doc.content, doc.document_hash,
               CASE WHEN p.state = 'stale' AND p.byte_start IS NULL AND o.quote IS NOT NULL
-                   THEN strpos(doc.content, o.quote) ELSE 0 END AS found_at
+                   THEN ${quotePositionSql("doc.content", "o.quote")} ELSE 0 END AS found_at
          FROM memory_provenance p
          CROSS JOIN doc
          LEFT JOIN observations o ON o.id = p.observation_id AND o.tenant = p.tenant
         WHERE p.tenant = $1 AND p.entry_id = $2 AND p.memory_kind = 'fact' AND p.version_id = $3
           AND p.state IN ${SUPPORTING}
+        OFFSET 0
      )
      UPDATE memory_provenance p
         SET document_hash = t.document_hash,
             byte_start = CASE WHEN t.found_at > 0 THEN octet_length(left(t.content, t.found_at - 1)) ELSE p.byte_start END,
             byte_end = CASE WHEN t.found_at > 0 THEN octet_length(left(t.content, t.found_at - 1)) + octet_length(t.quote)
                             ELSE p.byte_end END,
-            state = CASE WHEN t.found_at > 0 THEN 'live' ELSE p.state END,
-            reason = CASE WHEN t.found_at > 0 THEN 'reanchored' ELSE p.reason END,
-            state_changed_at = CASE WHEN t.found_at > 0 THEN now() ELSE p.state_changed_at END,
+            state = CASE WHEN t.found_at <> 0 THEN 'live' ELSE p.state END,
+            reason = CASE WHEN t.found_at <> 0 THEN 'reanchored' ELSE p.reason END,
+            state_changed_at = CASE WHEN t.found_at <> 0 THEN now() ELSE p.state_changed_at END,
             span_method = CASE WHEN p.byte_start IS NOT NULL OR t.found_at > 0 THEN 'first_match' END
        FROM target t
       WHERE p.tenant = $1 AND p.entry_id = $2 AND p.memory_kind = 'fact'
