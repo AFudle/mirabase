@@ -55,8 +55,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
-- Console: **Show more** in an extracted text preview keeps reading the first window's version when another writer
-  changes the file.
+- Console: **Show more** in an extracted text preview keeps reading the first window's version. When the version
+  picker advances, the preview starts again at that version. A link to a specific version stays on it.
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
 

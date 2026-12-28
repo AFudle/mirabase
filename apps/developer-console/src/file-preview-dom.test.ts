@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, beforeEach, test } from "node:test"
-import type { ComponentType } from "react"
+import { createElement, useState, type ComponentType } from "react"
 
 import { click, control, fileOf, has, json, startKit, text, until, type Kit, type Props } from "./pages/files/test-kit.ts"
 
@@ -74,6 +74,53 @@ test("Show more stays on the first text window's version when another writer upd
   assert.equal(host.querySelector("pre")?.textContent, "Friday")
   assert.deepEqual(versions, [null, "ver_first", "ver_first"])
   assert.equal(has("Show more", host), false)
+})
+
+test("when the picker advances to a new current version, its text starts at the first window again", async () => {
+  const reads: (string | null)[][] = []
+  const { api } = kit.engine({ routes: {
+    "GET /v2/entries/ent_p/content": (url) => {
+      const version = url.searchParams.get("version")
+      const offset = Number(url.searchParams.get("offset"))
+      reads.push([version, String(offset)])
+      return json({
+        version_id: version ?? "ver_3", text: (version === "ver_4" ? "Monday" : "Friday").slice(offset, offset + 3),
+        content_window: { offset, returned_chars: 3, total_chars: 6, truncated: offset === 0, next_offset: offset + 3 },
+      })
+    },
+  } })
+  function Inspector() {
+    const [updated, setUpdated] = useState(false)
+    const versions = updated
+      ? [{ id: "ver_4", n: 4, current: true, at: "2026-12-21T10:00:00.000Z" }, ...VERSIONS.map(({ id, n, at }) => ({ id, n, at }))]
+      : VERSIONS
+    return createElement("div", null,
+      createElement("button", { onClick: () => setUpdated(true) }, "Refresh history"),
+      createElement(ContentTab, props(api, fileOf("ent_p", "/plan.pdf"), { embeds: false, versions })))
+  }
+  const host = await kit.mount("en", Inspector, {})
+  await until("the first window", () => has("Show more", host))
+  await click(control("Show more", host))
+  assert.equal(host.querySelector("pre")?.textContent, "Friday")
+  await click(control("Refresh history", host))
+  assert.match(text(host), /v4, current/u)
+  await until("the new first window", () => has("Show more", host))
+  await click(control("Show more", host))
+  assert.equal(host.querySelector("pre")?.textContent, "Monday")
+  assert.deepEqual(reads, [["ver_3", "0"], ["ver_3", "3"], ["ver_4", "0"], ["ver_4", "3"]])
+})
+
+test("a version in the address pins the preview even before the picker lists it", async () => {
+  for (const versions of [[], VERSIONS]) {
+    kit.reset()
+    const { api } = kit.engine({ routes: {
+      "GET /v2/entries/ent_p/content": (url) => json(url.searchParams.get("version") === "ver_3"
+        ? { version_id: "ver_3", text: "Friday" } : { version_id: "ver_4", text: "Monday" }),
+    } })
+    const host = await kit.mount("en", ContentTab, props(api, fileOf("ent_p", "/plan.pdf"), { embeds: false, versions, version: "ver_3" }))
+    await until("the requested file", () => host.querySelector("pre") !== null)
+    assert.equal(host.querySelector("pre")?.textContent, "Friday")
+  }
 })
 
 test("a mismatched window is discarded and Retry requests the same version and offset", async () => {
