@@ -93,6 +93,12 @@ Events carry no memory text. When an event includes `memory_id`, read the memory
 using it. Discard the cached item on `memory_forgotten`. That event omits `memory_id`, and earlier events for the
 same memory lose it too.
 
+When switching Spaces or event filters, stop the old watch. Abort its signal in TypeScript, call `stream.close()`
+in Python (`await stream.close()` for async), or cancel the Go context. The watch discards undelivered events
+from the current page. A Python poll already in flight may still take its full wait. The cursor stays at the last
+fully delivered page. Resuming the same subscription can replay earlier events from an unfinished page, so
+deduplicate by `seq`. Keep a separate cursor for each Space and selection.
+
 Without `ops` the feed delivers creates, updates, moves, deletes and restores. With `ops` it delivers only the kinds
 listed. For example, include `processed` to learn when processing finishes. The filter applies to main only and needs
 processing or memory events enabled on the server. The server returns `422` if you combine `ops` with `branch`,

@@ -210,6 +210,42 @@ func TestChangesWatchStopsWhenTheLoopBreaksOrCtxEnds(t *testing.T) {
 	}
 }
 
+func TestChangesWatchCancelKeepsLastFullyDeliveredCursor(t *testing.T) {
+	for _, tc := range []struct {
+		after  int64
+		want   []int64
+		cursor string
+	}{
+		{1, []int64{1}, "cur_0"},
+		{2, []int64{1, 2}, "cur_2"},
+	} {
+		t.Run(tc.cursor, func(t *testing.T) {
+			f := newFakeServer(t)
+			f.queue("GET", "/v2/spaces/spc_1/changes", jsonReply(200, feedJSON("cur_2", false, "1", "2")))
+			c, _ := newTestClient(t, f, WithSpace("spc_1"))
+			stream := c.Changes.Watch(&ChangesListParams{Cursor: "cur_0", Ops: []string{"update"}})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var seqs []int64
+			for change, err := range stream.All(ctx) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				seqs = append(seqs, change.Seq)
+				if change.Seq == tc.after {
+					cancel()
+				}
+			}
+			if !slices.Equal(seqs, tc.want) || stream.Cursor() != tc.cursor {
+				t.Fatalf("seqs %v, cursor %q", seqs, stream.Cursor())
+			}
+			if len(f.requests) != 1 || !slices.Equal(f.requests[0].Query["ops"], []string{"update"}) {
+				t.Fatal("expected one poll for updates")
+			}
+		})
+	}
+}
+
 // dropConnection cuts the connection halfway through a page, as a network cut or a proxy that gives up does. It
 // sends the headers first: net/http itself retries a request whose connection closed before any response.
 func dropConnection(t *testing.T) reply {

@@ -734,6 +734,23 @@ describe("changes.watch", () => {
     expect(seqs).toEqual([1]);
   });
 
+  test.each([
+    { after: 1, expected: [1], cursor: "c0" },
+    { after: 2, expected: [1, 2], cursor: "c2" },
+  ])("aborting after change $after keeps the last fully delivered cursor", async ({ after, expected, cursor }) => {
+    const controller = new AbortController();
+    server.queue("GET", CHANGES, page("c2", 1, 2));
+    const stream = mb.changes.watch({ cursor: "c0", ops: ["update"], signal: controller.signal });
+    const seqs: number[] = [];
+    for await (const item of stream) {
+      seqs.push(item.seq);
+      if (item.seq === after) controller.abort();
+    }
+    expect(seqs).toEqual(expected);
+    expect(stream.cursor).toBe(cursor);
+    expect(server.to("GET", CHANGES).map(({ query }) => query.get("ops"))).toEqual(["update"]);
+  });
+
   test("a loop can break out", async () => {
     server.route("GET", CHANGES, page("c1", 1, 2));
     for await (const item of mb.changes.watch()) {

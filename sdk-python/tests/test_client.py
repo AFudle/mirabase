@@ -1199,6 +1199,20 @@ class Watch(Base):
             next(self.client().changes.watch())
         self.assertEqual(len(self.server.to("GET", CHANGES)), 1)
 
+    def test_close_only_advances_past_a_fully_delivered_page(self) -> None:
+        for stop, cursor in ((1, "c0"), (2, "c2")):
+            with self.subTest(stop=stop):
+                self.server.queue("GET", CHANGES, page("c2", 1, 2))
+                stream = self.client().changes.watch(cursor="c0", ops=["update"])
+                seen = []
+                for event in stream:
+                    seen.append(event["seq"])
+                    if event["seq"] == stop:
+                        stream.close()
+                self.assertEqual(seen, list(range(1, stop + 1)))
+                self.assertEqual(stream.cursor, cursor)
+        self.assertEqual(len(self.server.to("GET", CHANGES)), 2)
+
     def test_close_ends_the_stream(self) -> None:
         stream_holder: list = []
 
@@ -1527,7 +1541,7 @@ class Async(Base):
         self.server.with_default_space()
         self.server.route("POST", "/v2/retrieval/search", {"json": {"data": [{"entry_id": "e"}]}})
         self.server.queue("GET", TREE, {"json": {"data": [{"path": "/a"}], "changes_cursor": "ch"}})
-        self.server.route("GET", CHANGES, page("c1", 1))
+        self.server.route("GET", CHANGES, page("c2", 1, 2))
 
         async def run() -> None:
             mb = self.client_async()
@@ -1537,6 +1551,8 @@ class Async(Base):
             stream = mb.changes.watch(ops=["create", "update"])
             self.assertEqual((await anext(stream))["seq"], 1)
             await stream.close()
+            self.assertEqual([event async for event in stream], [])
+            self.assertIsNone(stream.cursor)
 
         asyncio.run(run())
         self.assertEqual([r.query["ops"] for r in self.server.to("GET", CHANGES)], ["processed", "create,update"])

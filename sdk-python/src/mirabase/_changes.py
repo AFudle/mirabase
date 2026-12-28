@@ -64,7 +64,7 @@ class ChangeStream(Iterator[types.Change | types.BranchChange]):
         return next(self._events)
 
     def close(self) -> None:
-        """Ends the stream after the poll in progress."""
+        """Stop delivering changes, including buffered ones. A poll in progress may still finish."""
         self._stop.set()
 
     def _follow(self) -> Iterator[types.Change | types.BranchChange]:
@@ -99,6 +99,8 @@ class ChangeStream(Iterator[types.Change | types.BranchChange]):
                 source = change.get("source", "main")
                 if change["seq"] <= last_seq.get(source, -1):
                     continue
+                if self._stop.is_set():
+                    return
                 last_seq[source] = change["seq"]
                 yield change
             self.cursor = page["cursor"]
