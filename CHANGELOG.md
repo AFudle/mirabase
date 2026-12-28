@@ -56,9 +56,6 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
-- Knowledge items now take the short quote and `dates.stated_date` from the sentence identified by `evidence_ref`.
-  When a fact cited two sentences in one file and an edit removed the first, the item could still show that sentence
-  and its date while pointing to the surviving one (#682).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
@@ -72,6 +69,9 @@ Template for each release. Keep the headings in this order and leave out the emp
   for good. Its reply says so and carries `restorable: false`, and the descriptions of `mira_forget`,
   `mira.memory.forget` and `mira.memory.restore`, the forget line in the instructions and the docs name the exception
   (#512).
+- Knowledge items now take the short quote and `dates.stated_date` from the sentence identified by `evidence_ref`.
+  When a fact cited two sentences in one file and an edit removed the first, the item could still show that sentence
+  and its date while pointing to the surviving one (#682).
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so
   repeated file edits and re-imports after undo within 24 hours write the file instead of replaying an old response.
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
