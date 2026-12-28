@@ -85,6 +85,11 @@ The three retrieval calls name their input differently: `POST /v2/retrieval/sear
 
 When a context task names an absolute file path such as `/a/README.md`, only that path in the selected Spaces gets the named-file boost. A bare `README.md` can match several directories. Other retrieval sources can still return relevant passages. Use the request scope and key permissions to limit access.
 
+While an edit is indexing, a context pack can still cite the published file and a memory from it.
+When the two versions have different original file hashes, the older passage carries a `stale` flag.
+Read the latest file before relying on the quoted value. The warning does not apply to an `as_of` request
+or to a passage from the new version marked `freshness: "pending_index"`.
+
 ### What a search returns, and what an answer can be
 
 - **Memories written directly are not in the default search.** `POST /v2/retrieval/search` ranks passages of files and entries. A memory you created with `POST /v2/memories` (or `memories.create` in an SDK) does not come back unless the request has `"include": ["memory"]`. To browse memories by their text, `GET /v2/memories?q=...` matches it literally, ignoring case.

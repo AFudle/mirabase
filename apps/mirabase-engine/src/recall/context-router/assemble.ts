@@ -1239,6 +1239,7 @@ function computedItemOf(input: AssembleInput, source: ContextSource, hit: ChunkH
     citation_id: "c0", source, ...pathOf(input.paths.get(hit.entry_id)), ...urlOf(input.urls?.get(hit.entry_id)),
     ...passageTimeFields(input.times?.get(hit.version_id)),
     ...(hit.context?.currentVersionId === hit.version_id ? {} : { is_current_version: false }),
+    ...sourceFlagsOf(hit),
     detail: "full", selected_by: "computed_table",
   }
 }
@@ -1367,14 +1368,17 @@ function cutItemOf(input: Assembling, source: ContextSource, hit: ChunkHit): Rou
     ...passageTimeFields(input.times?.get(hit.version_id)),
     ...statedDateFields(input.statedDates?.(hit.entry_id, hit.version_id, hit.text)),
     ...(hit.context?.currentVersionId === undefined || hit.context.currentVersionId === hit.version_id ? {} : { is_current_version: false }),
-    ...duplicateFlagOf(input, hit),
+    ...sourceFlagsOf(hit, input.duplicates?.get(hit.entry_id)),
     selected_by: reasonOf(input, source, hit),
   }
 }
 
-function duplicateFlagOf(input: AssembleInput, hit: ChunkHit): { readonly flags?: readonly RoutedContextFlag[] } {
-  const duplicate = input.duplicates?.get(hit.entry_id)
-  return duplicate === undefined || duplicate.versionId !== hit.version_id ? {} : { flags: [{ type: "duplicate", duplicate_of: [...duplicate.duplicateOf] }] }
+/** Computed summaries and extra pointers bypass packContext, which marks the other passages. */
+function sourceFlagsOf(hit: ChunkHit, duplicate?: EntryDuplicates): { readonly flags?: readonly RoutedContextFlag[] } {
+  const flags: RoutedContextFlag[] = []
+  if (hit.context?.staleSources === true) flags.push({ type: "stale" })
+  if (duplicate?.versionId === hit.version_id) flags.push({ type: "duplicate", duplicate_of: [...duplicate.duplicateOf] })
+  return flags.length === 0 ? {} : { flags }
 }
 
 /** Citation ids in pack order, with conflict flags and `newer_source` following their targets. */

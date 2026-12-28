@@ -325,7 +325,7 @@ async function queryDurableChunks(
   const notReplaced = notReplacedSql(contextSelection, params)
   const chunkSource = contextSelection === undefined ? "chunks" : contextChunkSource(chunkIds, chunkIdsParam, params, contextSelection.documentRefs)
   const preview = chunkPreviewSql(params, previewLimits)
-  // Text and metadata are sent once per document; the window is computed after all access predicates of the same SQL.
+  // Text, metadata and source warnings are computed once per document; the window is computed after all access predicates of the same SQL.
   const contextColumns = contextSelection?.includeSource !== true ? "" : `
     note_parent.id AS context_note_of,
     CASE WHEN en.current_version_id = v.id THEN en.summary END AS context_summary,
@@ -335,7 +335,8 @@ async function queryDurableChunks(
       ...(agentGrantId === undefined ? {} : { grantId: agentGrantId }),
       ...(durableFilter.libraries === undefined ? {} : { spaceIds: durableFilter.libraries.ids }), mode: spaceMode,
     })} AS context_sources,
-    ${staleGeneratedSourcesSql("v.id")} AS context_stale_sources,
+    CASE WHEN row_number() OVER (PARTITION BY d.id ORDER BY c.id) = 1
+      THEN (${staleGeneratedSourcesSql("v.id")} OR ${pendingFileEditSql(contextSelection)}) ELSE FALSE END AS context_stale_sources,
     en.memory_kind AS context_memory_kind, en.memory_scope AS context_memory_scope,
     en.memory_pinned AS context_memory_pinned,
     (en.memory_scope = 'project' AND en.memory_kind = 'decision' AND en.created_at >= now() - interval '7 days') AS context_recent_decision,
@@ -472,6 +473,20 @@ async function queryDurableChunks(
     previewLimits === undefined ? row : { ...row, relation_reason: null },
     row.context_document_id === undefined ? undefined : sources.get(row.context_document_id),
   ))
+}
+
+/**
+ * A published passage can still be the current search result while an edit is indexing. Warn in the pack when
+ * the new file has different bytes, without changing the version selected for retrieval. Historical reads do not
+ * describe later edits. Held versions and reprocessing the same original do not count.
+ */
+function pendingFileEditSql(selection: ContextReadSelection): string {
+  if (historicalContext(selection) || selection.strictAsOf !== undefined) return "FALSE"
+  return `(v.id <> en.latest_version_id AND EXISTS (
+    SELECT 1 FROM versions pending
+     WHERE pending.id = en.latest_version_id AND pending.entry_id = en.id
+       AND pending.status IN ('accepted', 'processing', 'indexed') AND pending.index_state <> 'held'
+       AND pending.original_sha256 <> v.original_sha256))`
 }
 
 /**

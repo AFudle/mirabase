@@ -235,6 +235,24 @@ describe("source partition", () => {
     expect(countContextTokens(text)).toBeLessThanOrEqual(500)
   })
 
+  test("a budget-cut pointer preserves both an edit warning and a duplicate flag", () => {
+    const task = "What is the current cache TTL?"
+    const guide = hit("guide", "Cache configuration for nodes " + Array.from({ length: 200 }, (_, index) => index).join(","))
+    const result = assemble({
+      task, plan: plan({ task, metering: "compact", budgetTokens: 500 }),
+      fresh: ["old", "copy", "current"].map((id): FreshTextHit => ({
+        entryId: id, versionId: id, spaceId: "col-a", sourceType: "file", title: id,
+        text: `The cache TTL is ${id === "current" ? "120" : "60"} seconds.`, score: 1, ftsMatch: true, ftsStrong: true, freshness: "pending_index",
+      })),
+      hits: [{ ...guide, context: { ...guide.context!, staleSources: true } }],
+      duplicates: new Map([[guide.entry_id, { versionId: guide.version_id, duplicateOf: ["copy-guide"] }]]),
+    })
+    expect(result.items.find((item) => item.entry_id === guide.entry_id)).toMatchObject({
+      detail: "pointer", flags: [{ type: "stale" }, { type: "duplicate", duplicate_of: ["copy-guide"] }],
+    })
+    expect(countContextTokens(renderCompactContext(result))).toBeLessThanOrEqual(500)
+  })
+
   test("a pointer added after deduplication cannot replace the newer source of an old value", () => {
     const task = "What is the current cache TTL?"
     const fresh = (id: string, ttl: number): FreshTextHit => ({
@@ -499,6 +517,14 @@ describe("server-computed table aggregates", () => {
   const option = (rows = 20) => ({ hit: narrowedHits[0]!, full: full(rows), brief: BRIEF })
   const other = hit("doc", "10 月的渠道周报：新加坡销量见订单表。")
   const computedIn = (result: ReturnType<typeof assemble>) => result.items.filter((item) => item.text.startsWith("Computed by the server"))
+
+  test("an aggregate keeps the warning on a table edited since publication", () => {
+    const table = option()
+    const edited = { ...table.hit, context: { ...table.hit.context!, staleSources: true } }
+    const result = assemble({ hits: [edited], computedTables: [{ ...table, hit: edited }] })
+    expect(computedIn(result)[0]).toMatchObject({ flags: [{ type: "stale" }] })
+    expect(result.tokens_used).toBeLessThanOrEqual(result.budget_tokens)
+  })
 
   test("when it fits, the aggregate carries the matched rows, leads its source and cites the table's entry and version, and the table's own items are still given", () => {
     const result = assemble({ hits: [other, ...narrowedHits], computedTables: [option()] })
