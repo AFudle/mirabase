@@ -671,28 +671,31 @@ Anthropic's [guide to custom connectors](https://support.claude.com/en/articles/
 
 **ChatGPT.** It connects with OAuth sign-in or with no authentication, and cannot send an API key. To use Mirabase Cloud, open [chatgpt.com/plugins](https://chatgpt.com/plugins), select the plus button, then "Add custom MCP server". Enter the name `Mirabase`, enter `https://api.mirabase.io/mcp` (or `https://api.mirabase.io/mcp/full` for every tool) under Connection and choose OAuth. Select "I understand and want to continue", then "Create as a plugin", and approve the connection in the Mirabase console. Then install the plugin, start a new conversation, type `@` and choose Mirabase. On Business, Enterprise and Edu an admin decides who may add a server. ChatGPT cannot connect to a self-hosted engine, which accepts API keys only; there, use the REST API, an SDK, or a client that sends request headers.
 
-#### Share a release decision between ChatGPT and Claude Code
+#### Share a release decision between ChatGPT, Claude Code and Codex
 
-Use a new, empty Space on Mirabase Cloud. For a project, give a teammate edit access to that Space and have them approve Claude Code with their own account. For personal work, approve both connections yourself. They will act as the same person.
+Use a new Space on Mirabase Cloud. Connect ChatGPT as above. In the project, connect the coding clients to the full tools with these commands.
 
-Connect ChatGPT as above at `https://api.mirabase.io/mcp`. For Claude Code, run `claude mcp add --transport http mirabase https://api.mirabase.io/mcp/full` in the project, then choose Authenticate under `/mcp`. On each [approval](#sign-in-on-mirabase-cloud), select only that Space and the read and write permissions. This works without hooks. Each app's private memory stays separate.
+```sh
+claude mcp add --transport http mirabase https://api.mirabase.io/mcp/full
+codex mcp add mirabase --url https://api.mirabase.io/mcp/full
+```
 
-Check the account on each approval screen. On the console's **Agents** page, verify that each connection has read and write access to just the chosen Space. Use its ID for `SPACE_ID` in both apps.
+In Claude Code choose Authenticate under `/mcp`. In Codex follow the sign-in prompt. On each [approval](#sign-in-on-mirabase-cloud), check the account and grant read and write access to just that Space. A teammate should use their own account. Apps approved with the same account act as the same person. Verify the grants on the console's **Agents** page. Use the Space ID for `SPACE_ID` below.
 
-- **ChatGPT.** Call `mira_list_spaces` with `{}`. Expect only that Space ID, `truncated: false`, `mira_save` in its `writable_tools` and no `writes_blocked`. The lean tools have no identity lookup.
-- **Claude Code.** Call `mira.whoami`. Check the `principal` and look for `knowledge:write` in `effective_capabilities`. Call `mira.files.list` with `space_id: "SPACE_ID"` to confirm you can read the empty Space.
+- In ChatGPT, call `mira_list_spaces` with `{}`. Expect that Space alone, `truncated: false`, `mira_save` in its `writable_tools` and no `writes_blocked`. The lean tools have no identity lookup.
+- In each coding client, call `mira.whoami`. Check the `principal` and look for `knowledge:write` in `effective_capabilities`. Call `mira.files.list` with `space_id: "SPACE_ID"` to check access.
 
-Stop if either check fails. Run step 1 only once in a new Space. Repeating it without `if_match` can replace an existing file. Keep identity responses, transcripts and credentials out of the file.
+Stop if a check fails. Keep transcripts and credentials private. Only save text you approve. If a write returns a proposal (`saved_as: "proposal"` or `applied: false`), wait for review and read the published file again.
 
-If either write returns a proposal (`saved_as: "proposal"` or `applied: false`), stop and wait for review. After approval, read the file again to confirm the published version.
+1. **Reserve the path once.** In Claude Code use `mira.files.write` with `space_id: "SPACE_ID"`, `path: "/decisions/release.md"`, `content: "Pending approval."` and `create_only: true`. This prevents overwriting another editor's file. If it exists, stop and inspect it.
+2. **Save the decision in ChatGPT.** “Call `mira_read` with `space: "SPACE_ID"` and `ref: "/decisions/release.md"`. Only if the whole file says ‘Pending approval.’, call `mira_save` with the same Space, `kind: "file"`, `path: "/decisions/release.md"` and the returned `version_id` as `if_match`. Save exactly two lines, ‘The release is on Friday.’ and ‘Checks pending.’ Show the path and new version.”
+3. **Open the project in either coding client.** “Read `/decisions/release.md` in `space_id: "SPACE_ID"` with `mira.files.read`. Quote the first line exactly and cite the path and `version_id`. Report progress from the second line.” Before editing, read again with `view: "meta"` and require `file.etag` to match the quoted version ID from the text read. Use that ETag as `if_match` in `mira.files.edit`.
+4. **Try two editors.** Have both clients read Friday. Approve a change from Friday to Monday in Claude Code. An edit from Codex using Friday's ETag must fail with `412 precondition_failed` even if it only changes the second line. Reread, review Monday and approve changing “Checks pending.” to “Checks passed.” in Codex. Check that each receipt's `previous_version_id` matches the reviewed version.
+5. **Return to ChatGPT.** Select Mirabase and ask “Read `/decisions/release.md` again with `mira_read` in `space: "SPACE_ID"`. Quote the release sentence, cite the path and version, and report the checks.” Expect “The release is on Monday.” and “Checks passed.” at the version Codex returned.
 
-1. **ChatGPT.** “Call `mira_save` with `kind: "file"`, `space: "SPACE_ID"` and path `/decisions/release.md`. Save just the sentence ‘The release is on Friday.’ Show the Space ID and `version_id`.”
-2. **Claude Code.** Replace `FIRST_VERSION` with the version ID from step 1. “Use `space_id: "SPACE_ID"` and path `/decisions/release.md`. Call `mira.files.read` with `view: "meta"` for `file.etag`, then read the text. Stop unless the ETag is the quoted `FIRST_VERSION`, the text has the same version and it says Friday. Change Friday to Monday with `mira.files.edit`, passing the ETag as `if_match`. Show `previous_version_id` and `version_id`.” The previous version should match step 1 and the new one should differ.
-3. **A fresh ChatGPT conversation.** Choose Mirabase again. “Call `mira_read` with `ref: "/decisions/release.md"` and `space: "SPACE_ID"`. When is the release? Cite the path and version.” Check that the answer says Monday and the version matches Claude Code's receipt.
+Ask for a fresh read each time. If the text is truncated, the version is missing or the file is inaccessible, do not infer the date from chat history. This checks a versioned file. Memory extraction runs separately, and this setup does not push changes into an idle chat.
 
-For later edits in ChatGPT, read again and pass that `version_id` as `if_match` to `mira_save`. A stale edit returns `412 precondition_failed`. Reread and review the newer decision before trying again. Only a fresh read confirms what the file says now.
-
-The [MCP integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) checks the full client's identity, both clients' Space access, the file round trip and a stale save. It also checks that a nonmember cannot read the decision and that the chat's key cannot read or replace a private file belonging to the same user. It runs against a local engine with scoped API keys. It does not test Cloud sign-in or either client.
+The [integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) exercises these tool calls on a local engine with separate scoped keys. It also checks stale writes, nonmember access and a private file at the same path. It does not exercise hosted sign-in or the apps themselves.
 
 ### All clients on this machine
 
