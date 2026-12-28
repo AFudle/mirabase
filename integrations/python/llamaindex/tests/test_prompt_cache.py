@@ -1,6 +1,7 @@
 """A provider caches a request as a prefix: every list of messages must start with all of the one before it."""
 
 import asyncio
+import threading
 
 import pytest
 from fake_server import api_error
@@ -209,6 +210,69 @@ def test_set_and_reset_start_anew(server):
     memory.set([])
     memory.put(user("ok"))
     assert found(memory.get()) == [3]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("newer_first", [False, True])
+def test_a_late_read_cannot_restore_context_after_a_reset(server, replace, newer_first):
+    started, release = threading.Event(), threading.Event()
+
+    def delayed(_request):
+        started.set()
+        release.wait(timeout=10)
+        return {"json": context_pack([hit(1, "Read 1.")])}
+
+    server.queue("POST", CONTEXT, delayed)
+    server.queue("POST", CONTEXT, {"json": context_pack([hit(2, "Read 2.")])})
+    memory = memory_for(server)
+    memory.memory_blocks[0].recall_timeout = 15
+
+    async def run():
+        pending = asyncio.create_task(memory.aget(input="When?"))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            if replace:
+                await memory.aset([])
+            else:
+                await memory.areset()
+            if newer_first:
+                assert found(await memory.aget(input="When?")) == [2]
+        finally:
+            release.set()
+        assert found(await pending) == []
+        assert found(await memory.aget(input="When?")) == [2]
+        assert found(await memory.aget(input="When?")) == [2]
+        assert await memory.aget_all() == []
+
+    asyncio.run(run())
+    assert len(server.to("POST", CONTEXT)) == 2
+
+
+def test_replacing_history_while_another_block_reads_does_not_mix_turns(server):
+    reads(server, 1)
+
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class WaitingBlock(StaticMemoryBlock):
+            async def _aget(self, *args, **kwargs):
+                started.set()
+                await release.wait()
+                return []
+
+        memory = memory_for(server, blocks=[WaitingBlock(name="rules", static_content="")])
+        await memory.aput(user("First question"))
+        pending = asyncio.create_task(memory.aget())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            await memory.aset([user("Replacement")])
+        finally:
+            release.set()
+        assert found(await pending) == []
+        assert found(await memory.aget()) == [1]
+
+    asyncio.run(run())
+    assert len(server.to("POST", CONTEXT)) == 1
 
 
 def test_messages_set_anew_never_get_the_context_of_another_one(server):
