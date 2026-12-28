@@ -162,6 +162,8 @@ const TABLE = { id: "table:ent_t:0", type: "table", entry_id: "ent_t", version_i
 
 type Options = {
   readonly facts?: readonly Fact[]
+  /** One stale flag per quote in the response, which can be cut short by the evidence budget. */
+  readonly evidence?: { readonly stale: readonly boolean[]; readonly truncated?: boolean }
   readonly topics?: readonly { readonly id: string; readonly label: string }[] | false
   readonly tables?: readonly (typeof TABLE)[]
   readonly pageSize?: number
@@ -235,7 +237,10 @@ function backend(options: Options = {}) {
       }
       const found = facts.find((one) => `fact:${one.id}` === id)
       if (found === undefined) return json({ error: { code: "not_found", message: "no such item" } }, 404)
-      return json({ ...item(found, true), evidence: [{ evidence_id: "ev_1", entry_id: "ent_p", version_id: "ver_p", path: found.path, quote: `Quote of ${found.id}`, stale: false }] })
+      const evidence = (options.evidence?.stale ?? [false]).map((stale, index) => ({
+        evidence_id: `ev_${String(index + 1)}`, entry_id: "ent_p", version_id: stale ? "ver_old" : "ver_p", path: found.path, quote: `Quote of ${found.id}`, stale,
+      }))
+      return json({ ...item(found, true), evidence, truncated: options.evidence?.truncated ?? false })
     }
     const decided = /^POST \/v2\/memories\/([^/]+)\/(review|restore)$/u.exec(route)
     if (decided !== null) {
@@ -497,6 +502,30 @@ test("an opened fact costs one evidence read and offers the decision of a fact t
   assert.equal(host.querySelector('[data-row="fact:m2"]')?.getAttribute("aria-current"), "true")
   absent(host.querySelector('[data-row="fact:m1"]')?.getAttribute("aria-current"))
 })
+
+for (const [label, stale, truncated, status, expected] of [
+  ["all stale", [true, true], false, "confirmed", "The quotes shown are out of date. Check the source files."],
+  ["only stale quotes fit", [true], true, "confirmed", "The quotes shown are out of date. Check the source files."],
+  ["mixed", [true, false], false, "confirmed", "Confirmed"],
+  ["current", [false], false, "confirmed", "Confirmed"],
+  ["empty", [], false, "confirmed", "Confirmed"],
+  ["no quotes fit", [], true, "confirmed", "Confirmed"],
+  ["awaiting review", [true], false, "candidate", "To review"],
+] as const) {
+  test(`fact inspector reports the evidence shown and keeps the review actions: ${label}`, async () => {
+    history.replaceState(null, "", "/knowledge?open=fact:m1")
+    const { api, reads } = backend({ topics: false, facts: [fact("m1", "x", { status })], evidence: { stale, truncated } })
+    const host = await mount(api, ONE_LIST)
+    await until("verbs", () => verbsIn(host).length > 0)
+    const inspector = inspectorOf(host)
+    assert.equal(text(inspector.querySelector(".x-kn-fact-state")), expected)
+    assert.deepEqual(verbsIn(host), status === "candidate" ? ["confirm", "reject", "correct"] : ["correct", "forget"])
+    assert.equal(reads("/v2/knowledge/items/").length, 1)
+    const quotes = [...inspector.querySelectorAll(".x-kn-evidence li")]
+    assert.deepEqual(quotes.map((quote) => text(quote).includes("No longer in the current version")), stale)
+    if (stale.length === 0) assert.equal(text(inspector.querySelector(".x-kn-note")), "No quotes are shown for this fact.")
+  })
+}
 
 test("a fact that no longer exists says so, without a Retry", async () => {
   history.replaceState(null, "", "/knowledge?open=fact:gone")

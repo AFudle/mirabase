@@ -71,6 +71,9 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
   const now: Read = read.for === itemId ? read.value : { state: "loading" }
   const fact = now.state === "ready" ? now.fact : undefined
 
+  // The evidence budget may omit quotes. Only describe the ones we can show.
+  const evidence = fact?.evidence ?? []
+  const stale = evidence.length > 0 && evidence.every((quote) => quote.stale)
   const linking = features?.has(MEMORY_LINKING_FEATURE) === true
   const memoryId = fact?.memory_id
   const [related, setRelated] = useState<{ readonly for: string; readonly items: readonly RelatedMemory[] } | undefined>(undefined)
@@ -143,12 +146,14 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
         <>
           <p className="x-kn-fact-text"><Sentence text={fact.text} /></p>
           <p className="x-kn-fact-state">
-            {fact.status === "candidate" ? <FactState fact={fact} settled={settled} /> : t("x.status.confirmed")}
+            {fact.status === "candidate"
+              ? <FactState fact={fact} settled={settled} />
+              : stale ? s("kn.quotesStale") : t("x.status.confirmed")}
           </p>
           <h3 className="x-kn-label">{s("kn.cameFrom")}</h3>
-          {(fact.evidence ?? []).length === 0 && <p className="x-kn-note">{s("kn.noQuote")}</p>}
+          {evidence.length === 0 && <p className="x-kn-note">{s("kn.noQuote")}</p>}
           <ul className="x-kn-evidence">
-            {(fact.evidence ?? []).map((quote) => (
+            {evidence.map((quote) => (
               <li key={quote.evidence_id}>
                 <CameFrom
                   fileId={quote.entry_id} spaceId={space?.id} path={quote.path ?? s("kn.noPath")} quotes={quote.quote === undefined ? [] : [quote.quote]}
