@@ -53,6 +53,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - `mirabase-hermes`: cloned, copied, or imported profiles keep memory off and send nothing until given a Space (#424).
 - The Compose files and the all-in-one image's default engine name the published 0.12.0 engine image by digest, and
   the clone lines of the README files and `docs/` name `v0.12.0`.
+- Entity details now show the first quote still live on the published file version. If all recorded quotes
+  are out of date, the fact stays readable without a quote until extraction catches up (#704).
 
 ### Fixed
 
@@ -77,8 +79,6 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
-- Entity details stop quoting a removed sentence after a file edit. If another recorded quote still applies to
-  the published version, the detail uses it while the next extraction is pending (#704).
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.

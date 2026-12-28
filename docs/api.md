@@ -67,15 +67,16 @@ Agents that share a Space can name themselves to each other, see what the others
 
 ## Waiting for processing
 
+A file can finish indexing before its facts are extracted again. For a file fact with recorded sources,
+`GET /v2/knowledge/entities/{id}` shows the first quote still marked live on the published version. If none
+qualifies, the fact remains readable without a `quote`. Check the file before acting on the fact's text.
+
 A write returns once it is committed; processing continues in the background. To hold the response until the new version is searchable, send `Prefer: wait=N` on the write, for example `PUT` or `PATCH` of a file, or `ingest`:
 
 - `N` is 0 to 10 seconds. With `for=memories` on a conversation `ingest` (`Prefer: wait=N; for=memories`), it is up to 30 seconds and waits until memories are distilled.
 - A larger `N`, or one that is not a whole number, is `422 validation_error` on these requests. Upload completion, batch writes, reverts and reprocessing ignore such a value and do not wait.
 - Upload completion, batch writes, reverts and reprocessing wait too, and `for=processed` (`Prefer: wait=N; for=processed`, up to 10 seconds) waits until every step after indexing has ended. Both need processing events, which are on by default (`MIRABASE_DEVELOPER_PROCESSING_EVENTS`).
 - A wait that runs out is not an error: the write is committed either way.
-- A file can finish indexing before its facts are extracted again. For a file fact with recorded sources,
-  `GET /v2/knowledge/entities/{id}` shows the first quote still marked live on the published version. If none
-  qualifies, the fact remains readable without a `quote`. Check the file before acting on the fact's text.
 - A write response can already show `knowledge.state: "searchable"` while indexing is still running. Then search finds the text by its words only (its hits carry `freshness: "pending_index"`). This covers text of up to 64 KiB; a longer file (a manual, a CSV) is `readable` and not found at all until the state is `indexed`. If processing then fails because the embedding service, the database, the search index or the worker failed (`embedding_unavailable`, `indexing_interrupted`, `processing_interrupted`), the text stays found by its words: its hits also carry `index_failed: true`, and the version's status says `state: "failed"` with `searchable: true`. It is started again automatically after 5 minutes, then less and less often for about six days; `POST /v2/entries/{entry_id}/reprocess` starts it at once. For an edit, search stops returning the replaced text as soon as a step has failed. Do not treat the write response as proof that the whole file is indexed: read `GET /v2/entries/{entry_id}/processing` (`knowledge_state` `indexed`, `stage` `ready`), or send `Prefer: wait` on the write.
 
 A request is validated before the resource it names is looked up, so a malformed request is `422` even for a Space you cannot see; a well-formed request for a Space you cannot see is `404`, the same as for one that does not exist.
