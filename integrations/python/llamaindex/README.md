@@ -81,6 +81,8 @@ for, and puts the same text back there in every later request. What to know:
 - Deleting a memory changes what later questions find. The text that was sent before stays in the object until it is
   dropped or you call `memory.reset()`. If you reset or replace the conversation during a read, that call returns
   LlamaIndex's messages without adding Mirabase context. Its late result cannot fill the new conversation's cache.
+  Reads started during the change also skip context. If the change is cancelled, check the stored messages before
+  retrying. The store may already have written them, so the old context is discarded.
 - Chat engines that store the question only after the answer (`ContextChatEngine`, `CondensePlusContextChatEngine`) get
   the context as a separate user message before the question. It moves into the question's message in the next request,
   so what is cached then ends just before that question. Asking the same question after a reply reads fresh context.

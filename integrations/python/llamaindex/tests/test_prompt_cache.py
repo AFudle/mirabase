@@ -248,6 +248,40 @@ def test_a_late_read_cannot_restore_context_after_a_reset(server, replace, newer
     assert len(server.to("POST", CONTEXT)) == 2
 
 
+@pytest.mark.parametrize("replace", [False, True])
+def test_cancelling_a_history_change_after_the_write_cannot_keep_old_context(server, monkeypatch, replace):
+    reads(server, 2)
+
+    async def run():
+        written = asyncio.Event()
+        method = "aset" if replace else "areset"
+        original = getattr(Memory, method)
+
+        async def pause_after_write(self, *args, **kwargs):
+            await original(self, *args, **kwargs)
+            written.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(Memory, method, pause_after_write)
+        memory = memory_for(server)
+        await memory.aput(user("When?"))
+        assert found(await memory.aget()) == [1]
+        pending = asyncio.create_task(memory.aset([]) if replace else memory.areset())
+        try:
+            await asyncio.wait_for(written.wait(), timeout=10)
+            assert await memory.aget_all() == []
+            during = await memory.aget(input="When?")
+        finally:
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        assert found(during) == []
+        assert found(await memory.aget(input="When?")) == [2]
+
+    asyncio.run(run())
+    assert len(server.to("POST", CONTEXT)) == 2
+
+
 def test_replacing_history_while_another_block_reads_does_not_mix_turns(server):
     reads(server, 1)
 
