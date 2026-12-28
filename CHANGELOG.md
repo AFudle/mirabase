@@ -42,6 +42,10 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- After a file edit replaces a memory, `GET /v2/memories/{memory_id}/provenance` now cites the original file version
+  for each retired quote. If that version is missing, the response omits the quote. Previously the old sentence
+  could point to a file that no longer contained it. The same fix applies to `mira.memory.get` when memory dreaming
+  is enabled.
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each
