@@ -93,9 +93,26 @@ describe("source partition", () => {
       ["c4", "files", "ent-named"], ["c5", "knowledge", "ent-task"], ["c6", "changes", "ent-change"],
     ])
     expect(result.items[2]).toMatchObject({ title: "report", text: "写报告" })
+    expect(result.items[2]?.flags).toBeUndefined()
     expect(JSON.stringify(result)).not.toContain("技能的正文")
     expect(result.items[3]?.change).toBeUndefined()
     expect(result.items[5]?.change).toEqual({ op: "update", at: "2026-11-06T00:00:00.000000Z" })
+  })
+
+  test.each(["compact", "json"] as const)("a skill description preserves the pending edit warning (%s)", (metering) => {
+    const skill = hit("release", "Private skill body", { source_type: "file" })
+    const result = assemble({
+      plan: plan({ metering, budgetTokens: 6_000 }),
+      hits: [{ ...skill, context: { ...skill.context!, staleSources: true, pendingEdit: true } }],
+      skills: new Map([[skill.chunk_id, { name: "release", description: "Publish on Friday" }]]),
+    })
+    expect(result.items).toMatchObject([{
+      selected_by: "skill_index", version_id: skill.version_id, text: "Publish on Friday", flags: [{ type: "stale" }],
+    }])
+    const rendered = metering === "compact" ? renderCompactContext(result) : bodyOf(result)
+    expect(rendered).toContain("stale")
+    expect(rendered).not.toContain(skill.text)
+    expect(countContextTokens(rendered)).toBeLessThanOrEqual(result.budget_tokens)
   })
 
   test("a named file's task passage that files cannot hold is offered to knowledge, not lost", () => {

@@ -324,8 +324,12 @@ async function queryDurableChunks(
   const versionPredicate = contextSelection === undefined ? "c.version_id = en.current_version_id" : contextVersionSql(contextSelection, params)
   const notReplaced = notReplacedSql(contextSelection, params)
   // Historical reads do not describe later edits.
-  const pendingEdit = historicalContext(contextSelection) || contextSelection?.strictAsOf !== undefined
-    ? "FALSE" : pendingFileEditSql("en", "v")
+  const historical = historicalContext(contextSelection) || contextSelection?.strictAsOf !== undefined
+  const pendingEdit = historical ? "FALSE" : pendingFileEditSql("en", "v")
+  // Recheck the warning in the same read as access and version, without loading the source text again.
+  const expectedPending = contextSelection?.expectedPendingVersionIds
+  const editCheck = expectedPending === undefined || historical ? ""
+    : `AND (${pendingEdit} IS TRUE) = (v.id = ANY($${params.push(expectedPending)}::text[]))`
   const chunkSource = contextSelection === undefined ? "chunks" : contextChunkSource(chunkIds, chunkIdsParam, params, contextSelection.documentRefs)
   const preview = chunkPreviewSql(params, previewLimits)
   // Text, metadata and source warnings are computed once per document; the window is computed after all access predicates of the same SQL.
@@ -455,6 +459,7 @@ async function queryDurableChunks(
         AND ${contextPredicate}
         ${contextSelection === undefined ? "" : `AND (NOT COALESCE(${CONTEXT_NOTE_PREDICATE}, FALSE) OR note_parent.id IS NOT NULL)`}
         AND ${versionPredicate} AND ${notReplaced}
+        ${editCheck}
         ${preview}
         AND v.status = 'published' AND v.index_state = 'indexed'`,
     params,

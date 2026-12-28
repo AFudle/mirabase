@@ -53,13 +53,19 @@ export const ENTITY_SKIP_REASONS = [
 ] as const
 export type EntitySkipReason = (typeof ENTITY_SKIP_REASONS)[number]
 
+export type EntityCardSource = {
+  readonly entry_id: string
+  readonly version_id: string
+  readonly pendingEdit?: boolean
+}
+
 /**
  * One prepared card: the item, and the entry versions its head and lines come from (for the final check). The item
  * carries the typed entity only in process (`ENTITY_CARD`): no typed id leaves the process in P0b.
  */
 export type EntityCardOption = {
   readonly item: RoutedItem
-  readonly sources: readonly { readonly entry_id: string; readonly version_id: string }[]
+  readonly sources: readonly EntityCardSource[]
 }
 
 export type EntityRouteOutcome = {
@@ -380,32 +386,38 @@ export function renderCard(
     const key = `${source.entry_id}\u0000${source.version_id}`
     if (seen.has(key)) return []
     seen.add(key)
-    return [{ entry_id: source.entry_id, version_id: source.version_id }]
+    return [{
+      entry_id: source.entry_id, version_id: source.version_id,
+      ...(sources.get(source.entry_id)?.pendingEdit === true ? { pendingEdit: true } : {}),
+    }]
   })
   return { item, sources: cited }
 }
 
 /**
  * The final check of entity items: every entry version a card line comes from is still readable by the caller, in the
- * Spaces of this request, and still the entry's current version. False when one is not: the caller reports changed
- * evidence, as for passages.
+ * Spaces of this request, and still the current version with the same pending edit status as at packing.
  */
 export async function entityCardSourcesHeld(
   db: Pick<Db, "transaction">, auth: AuthContext, allowedSpaces: readonly string[],
-  sources: readonly { readonly entry_id: string; readonly version_id: string }[],
+  sources: readonly EntityCardSource[],
 ): Promise<boolean> {
   if (sources.length === 0) return true
   const ids = [...new Set(sources.map((source) => source.entry_id))]
   const current = await db.transaction(async (tx) => {
     const params: unknown[] = [auth.tenant_id, ids]
     const readable = entryScopeWithin(auth, allowedSpaces).sql(params, "e")
-    const rows = await tx.query<{ readonly id: string; readonly current_version_id: string | null }>(
-      `SELECT e.id, e.current_version_id FROM entries e
+    const rows = await tx.query<{ readonly id: string; readonly current_version_id: string; readonly pending_edit: boolean }>(
+      `SELECT e.id, e.current_version_id, ${pendingFileEditSql("e", "v")} AS pending_edit
+         FROM entries e JOIN versions v ON v.entry_id = e.id AND v.id = e.current_version_id
         WHERE e.tenant = $1 AND e.id = ANY($2::text[]) AND e.deleted = FALSE AND e.deletion_mode IS DISTINCT FROM 'purge'
           AND e.memory_exclude = FALSE AND e.superseded_by IS NULL AND NOT ${replacedTextSql("e")} AND ${readable}`,
       params,
     )
-    return new Map(rows.rows.map((row) => [row.id, row.current_version_id]))
+    return new Map(rows.rows.map((row) => [row.id, row]))
   })
-  return sources.every((source) => current.get(source.entry_id) === source.version_id)
+  return sources.every((source) => {
+    const row = current.get(source.entry_id)
+    return row?.current_version_id === source.version_id && row.pending_edit === (source.pendingEdit === true)
+  })
 }

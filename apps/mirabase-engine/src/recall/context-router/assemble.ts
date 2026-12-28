@@ -481,6 +481,7 @@ function skillItemOf(hit: ChunkHit, summary: SkillSummary, paths: AssembleInput[
   return {
     entry_id: hit.entry_id, version_id: hit.version_id, ...spaceOf(hit.space_id, names), title: summary.name, text: summary.description,
     citation_id: "c0", source: "skills", ...pathOf(paths.get(hit.entry_id)), detail: "full", selected_by: "skill_index",
+    ...sourceFlagsOf(hit),
   }
 }
 
@@ -1375,7 +1376,7 @@ function cutItemOf(input: Assembling, source: ContextSource, hit: ChunkHit): Rou
   }
 }
 
-/** Computed summaries and extra pointers bypass packContext, which marks the other passages. */
+/** Skill descriptions, computed summaries and extra pointers bypass packContext, which marks the other passages. */
 function sourceFlagsOf(hit: ChunkHit, duplicate?: EntryDuplicates): { readonly flags?: readonly RoutedContextFlag[] } {
   const flags: RoutedContextFlag[] = []
   if (hit.context?.staleSources === true) flags.push({ type: "stale" })

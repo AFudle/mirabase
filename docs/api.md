@@ -89,7 +89,9 @@ While an edit is indexing, a context pack can still cite the published file. Whe
 different original file hashes, the older passage carries a `stale` flag and omits its attached `memory`.
 Reprocessing the same file leaves its original bytes unchanged. The next edit is still checked against those bytes.
 An entity card (`selected_by: "knowledge_entity"`) carries the same warning if its heading or any displayed claim cites that file.
-Read the latest file before relying on the quoted value. The warning does not apply to an `as_of` request
+Skill descriptions also carry the warning. If an edit changes the warning between packing and the final
+check, the context endpoint discards the first pack and tries once more. A second change can return
+`409 evidence_changed`. Read the latest file before relying on the quoted value. The warning does not apply to an `as_of` request
 or to a passage from the new version marked `freshness: "pending_index"`.
 
 ### What a search returns, and what an answer can be

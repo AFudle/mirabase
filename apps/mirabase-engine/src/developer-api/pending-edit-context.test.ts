@@ -1,5 +1,6 @@
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
 
+import * as traces from "../cloud-api/resources/retrieval-trace.js"
 import { processUntilIdle } from "../ingest.js"
 import { createApiKeyFixture } from "./api-key-test-support.js"
 import { DREAMING_ENV, dreamingFixtureOptions, factIdOf, ok, openDreamWorld, send, TREE_SPACE, writeAndDistill } from "./dreams-test-support.js"
@@ -82,6 +83,43 @@ test("context flags the published passage carrying the old date while a file edi
     expect(pendingAgain.version_id).toBe(reprocessed.version_id)
     expect.soft(pendingAgain).not.toHaveProperty("memory")
     expect(pendingAgain.flags ?? []).toContainEqual({ type: "stale" })
+  } finally {
+    await fixture.close()
+  }
+})
+
+test("an edit accepted after packing discards the unmarked passage and retries without the old memory", async () => {
+  const env = { ...DREAMING_ENV, MIRABASE_MEMORY_EVIDENCE: "on" }
+  const fixture = await createApiKeyFixture({ ...dreamingFixtureOptions(), engineEnv: env })
+  try {
+    const world = { ...await openDreamWorld(fixture), app: fixture.appWithEnv(env) }
+    const path = "/project/review.md"
+    const entry = await writeAndDistill(world, path, "周五发布", "核对手册")
+    const friday = await factIdOf(world, entry, "做过：周五发布")
+    await fixture.admin.query("UPDATE facts SET review_state = 'confirmed' WHERE id = $1", [friday])
+    const persist = traces.persistContextTrace
+    const spy = vi.spyOn(traces, "persistContextTrace").mockImplementationOnce(async (...args) => {
+      await persist(...args)
+      // The original pack and its trace are complete. No worker publishes this new version.
+      await world.files.write(path, "周一发布。\n" + "Nothing else here. ".repeat(5_000))
+    })
+    try {
+      const pack = await ok<{ pack_id: string; items: readonly Item[] }>(await send(world, "POST", "/v2/retrieval/context", {
+        task: "周五发布", tier: "fast", budget_tokens: 1000, space_ids: [TREE_SPACE],
+      }))
+      const item = pack.items.find((hit) => hit.entry_id === entry)
+      expect(item).toBeDefined()
+      expect.soft(item).not.toHaveProperty("memory")
+      expect.soft(item?.flags ?? []).toContainEqual({ type: "stale" })
+      expect.soft(spy).toHaveBeenCalledTimes(2)
+      expect.soft(pack.pack_id).not.toBe(spy.mock.calls[0]?.[2].traceId)
+      const rows = await fixture.admin.query("SELECT id FROM recall_traces WHERE id = ANY($1::text[])", [
+        spy.mock.calls.map((call) => call[2].traceId),
+      ])
+      expect(rows.rows).toEqual([{ id: pack.pack_id }])
+    } finally {
+      spy.mockRestore()
+    }
   } finally {
     await fixture.close()
   }

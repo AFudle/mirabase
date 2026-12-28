@@ -273,7 +273,16 @@ describe("entity route through POST /v2/retrieval/context", () => {
     const sources = [{ entry_id: file.entry, version_id: file.version }]
     expect(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, [TREE_SPACE], sources)).toBe(true)
     expect(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, ["col-elsewhere"], sources)).toBe(false)
-    await write(at, "/contracts/cy-001.md", `${PUBLIC}\n补充说明。\n`)
+    const edit = await at.app.request(`/v2/spaces/${TREE_SPACE}/files?path=/contracts/cy-001.md`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+      body: PUBLIC.replace("2026-06-30", "2026-07-31"),
+    })
+    expect(edit.status, await edit.clone().text()).toBe(200)
+    expect.soft(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, [TREE_SPACE], sources)).toBe(false)
+    const warned = sources.map((source) => ({ ...source, pendingEdit: true }))
+    expect(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, [TREE_SPACE], warned)).toBe(true)
+    await processUntilIdle(at.fixture.engine)
+    expect(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, [TREE_SPACE], warned)).toBe(false)
     expect(await entityCardSourcesHeld(scopeEngine(at.fixture.engine, auth).db, auth, [TREE_SPACE], sources)).toBe(false)
   }, 120_000)
 
