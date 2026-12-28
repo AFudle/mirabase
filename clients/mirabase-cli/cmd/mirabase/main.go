@@ -348,7 +348,7 @@ func forgetLostBranch(o wsOpts, sd string, from *api.Branch) error {
 		}
 		return nil
 	case from != nil && from.State == "merged":
-		return nil
+		return syncer.MarkLinksUnsure(sd)
 	}
 	return syncer.MarkUnsure(sd)
 }

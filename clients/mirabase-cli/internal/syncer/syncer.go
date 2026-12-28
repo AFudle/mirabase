@@ -230,6 +230,16 @@ func (s *Syncer) poke() {
 
 // MarkUnsure marks everything the manifest in stateDir says as unsure, for a directory whose branch is gone.
 func MarkUnsure(stateDir string) error {
+	return markUnsure(stateDir, func(*entry) bool { return true })
+}
+
+// MarkLinksUnsure marks the symbolic links in the manifest as unsure, for a directory whose branch is merged. A merge
+// leaves links out, so the next branch does not have them, and that is not a deletion of the ones here.
+func MarkLinksUnsure(stateDir string) error {
+	return markUnsure(stateDir, func(e *entry) bool { return e.Kind == "symlink" })
+}
+
+func markUnsure(stateDir string, which func(*entry) bool) error {
 	p := filepath.Join(stateDir, ManifestFile)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -244,11 +254,14 @@ func MarkUnsure(stateDir string) error {
 		return os.Remove(p)
 	}
 	for _, e := range m {
-		if e != nil {
+		if e == nil {
+			continue
+		}
+		if which(e) {
 			e.Unsure = true
-			if e.Sent != nil {
-				e.Sent.Unsure = true
-			}
+		}
+		if e.Sent != nil && which(e.Sent) {
+			e.Sent.Unsure = true
 		}
 	}
 	if b, err = json.Marshal(m); err != nil {
