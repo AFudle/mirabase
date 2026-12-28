@@ -149,6 +149,48 @@ test("cited Entry trashed, then purged: no replay after either, and the purge dr
   expect(purged.answer).not.toContain("A-4242")
 })
 
+test.each([false, true])("a pending file edit invalidates a stored answer before publication (stream=%s)", async (stream) => {
+  const owner = await newUser("human", ALL)
+  const space = (await ok<{ id: string }>(send(owner.token, "POST", "/v2/spaces", { name: "plan" }))).id
+  await write(owner, space, "/plan.md", "# Plan\n\nThe release ships on Thursday.\n")
+  const request = async () => {
+    const response = await send(owner.token, "POST", "/v2/retrieval/answer", {
+      question: "When does the release ship?", space_ids: [space], stream,
+    }, { "idempotency-key": "rp-pending" })
+    expect(response.status).toBe(200)
+    return response.text()
+  }
+  expect(await request()).toContain("Thursday")
+  expect(await request()).toContain("Thursday")
+  expect(answerCalls).toBe(1)
+  await ok(send(owner.token, "PUT", `/v2/spaces/${space}/files?path=/plan.md`, "# Plan\n\nThe release ships on Friday.\n"))
+  const retry = await request()
+  expect.soft(retry).not.toContain("Thursday")
+  expect.soft(retry).toContain("Friday")
+  expect.soft(answerCalls).toBe(2)
+  await processUntilIdle(fixture.engine)
+  expect(await request()).toContain("Friday")
+})
+
+test("a pending file edit preserves explicit historical retries and a new question sees the published edit", async () => {
+  const owner = await newUser("human", ALL)
+  const space = (await ok<{ id: string }>(send(owner.token, "POST", "/v2/spaces", { name: "plan" }))).id
+  await write(owner, space, "/plan.md", "# Plan\n\nThe release ships on Thursday.\n")
+  const question = "When does the release ship?"
+  const scope = { space_ids: [space] }
+  const historical = { ...scope, as_of: new Date().toISOString() }
+  const first = await ask(owner, question, "rp-history", historical)
+  expect(first.answer).toContain("Thursday")
+  const edit = "# Plan\n\nThe release ships on Friday.\n" + "More details. ".repeat(5_000)
+  await ok(send(owner.token, "PUT", `/v2/spaces/${space}/files?path=/plan.md`, edit))
+  expect(await ask(owner, question, "rp-history", historical)).toEqual(first)
+  expect(answerCalls).toBe(1)
+  const pending = await ask(owner, question, "rp-now", scope)
+  expect(pending).toMatchObject({ status: 200, answer: "" })
+  await processUntilIdle(fixture.engine)
+  expect((await ask(owner, question, "rp-published", scope)).answer).toContain("Friday")
+})
+
 test("a newer version of the cited file: the retry is answered from the current version", async () => {
   const owner = await newUser("human", ALL)
   const space = (await ok<{ id: string }>(send(owner.token, "POST", "/v2/spaces", { name: "plans" }))).id

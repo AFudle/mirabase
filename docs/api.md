@@ -90,6 +90,12 @@ When a context task names an absolute file path such as `/a/README.md`, only tha
 - **Memories written directly are not in the default search.** `POST /v2/retrieval/search` ranks passages of files and entries. A memory you created with `POST /v2/memories` (or `memories.create` in an SDK) does not come back unless the request has `"include": ["memory"]`. To browse memories by their text, `GET /v2/memories?q=...` matches it literally, ignoring case.
 - **`200` is not "answered".** `POST /v2/retrieval/answer` returns HTTP 200 with `status: "abstained"` and a `reason` (`no_evidence`, `model_abstained`, `insufficient_evidence` or `deadline_exceeded`) when it has no answer: `answer` is empty and `citations` is `[]`. Read `status` on every response, not only the HTTP code. With `deadline_exceeded` the model did not finish within the answer deadline (20 seconds by default), `partial` is `true` and `evidence` lists what it read. A slow model, a local one for example, needs more time: set `MIRABASE_DEVELOPER_ANSWER_DEADLINE_MS` (1000 to 600000; the local-model presets of `setup-models.sh` write 120000), see [Local models, Waits](local-models.md#waits). A retry with the same `Idempotency-Key` runs again.
 
+For current answers, an accepted file edit with different bytes rules out the previous file passage even
+before the edit finishes indexing. The answer can cite the new text if it is already searchable or abstain
+if no evidence remains. This check also applies to a retry of a cited answer with the same `Idempotency-Key`.
+If the evidence changes during generation, discard any streamed text on `evidence_changed` and retry.
+To ask again after indexing completes, use a new key. An explicit `as_of` still requests historical evidence.
+
 ### Find a retrieval trace
 
 Use the `trace_id` from search or the `pack_id` from context or answer with `GET /v2/retrieval/traces/{id}`.

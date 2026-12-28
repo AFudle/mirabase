@@ -818,7 +818,9 @@ export function registerDeveloperRetrievalRoutes(
     // again.
     const record = retryKey === undefined ? undefined : await readAnswerReplay(scoped.db, auth, retryKey)
     const replayed = record === undefined ? undefined : DeveloperAnswerResponseSchema.safeParse(record.body)
-    if (record !== undefined && replayed?.success === true && await answerReplayStillValid(scoped.db, auth, record.refs, spaces)) {
+    if (record !== undefined && replayed?.success === true && await answerReplayStillValid(
+      scoped.db, auth, record.refs, spaces, plan === undefined ? "current" : "historical",
+    )) {
       const stored = replayed.data
       context.set("billableRequest", "answer")
       const usage = await chargeAndReport(context, "answer", { retryKey })

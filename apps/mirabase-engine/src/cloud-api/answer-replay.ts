@@ -4,7 +4,7 @@ import { log } from "../observability/logger.js"
 import type { AuthContext } from "../access/auth/index.js"
 import { ANSWER_REPLAY_PREFIX as REPLAY_PREFIX, CLOUD_IDEMPOTENCY_TTL_SECONDS } from "../requests/idempotency.js"
 import { entryVisibility, visibleVersionSql } from "../entries/entry-store.js"
-import { replacedTextSql } from "../db/replaced-text-sql.js"
+import { pendingFileEditSql, replacedTextSql } from "../db/replaced-text-sql.js"
 
 /**
  * Replays answers retried with an `Idempotency-Key`. Within 24 hours the same retry key (`billableReadRetryKey` in
@@ -15,7 +15,8 @@ import { replacedTextSql } from "../db/replaced-text-sql.js"
  *
  * A replay is served only if the caller may still see it. Spaces are resolved with current read access and must include
  * every Space recorded with the answer. Every cited entry must be readable, not in the trash and not superseded
- * (`superseded_by`), and the cited version must still be the current version. Every distilled fact used must still
+ * (`superseded_by`), and the cited version must still be the current version. For current reads a pending file edit
+ * must not have replaced the cited bytes. Every distilled fact used must still
  * exist and not be `deleted`. Otherwise the request is answered and charged anew.
  *
  * Purge, Space deletion, every memory write and the approval or undo of a dreaming run clear all replays of the tenant
@@ -80,6 +81,7 @@ export async function answerReplayStillValid(
   auth: AuthContext,
   refs: AnswerReplayRefs,
   spaces: readonly string[],
+  moment: "current" | "historical",
 ): Promise<boolean> {
   const now = new Set(spaces)
   if (!refs.spaces.every((space) => now.has(space))) return false
@@ -90,6 +92,7 @@ export async function answerReplayStillValid(
     const entries = params.push(refs.versions.map((ref) => ref.entry_id))
     const within = params.push([...spaces])
     const clauses = [
+      ...(moment === "current" ? [`NOT ${pendingFileEditSql("e", "ver")}`] : []),
       ...scope.where, "e.deleted = FALSE", "e.superseded_by IS NULL", `ver.id = ANY($${String(versions)}::text[])`, `e.id = ANY($${String(entries)}::text[])`,
       "e.current_version_id = ver.id", `NOT ${replacedTextSql("e")}`, `e.collection_id = ANY($${String(within)}::text[])`, visibleVersionSql(params, auth),
     ]
