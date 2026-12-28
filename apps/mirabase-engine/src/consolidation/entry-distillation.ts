@@ -882,6 +882,9 @@ async function versionText(engine: Engine, versionId: string): Promise<string | 
  * marked them stale), is written under a new id derived from the version, so the old fact is dropped and paired with
  * it by `editReplacements`. A fact whose quote still stands keeps its id (a rewording of a sentence that did not
  * change), and so does one `withCarriedIdentities` paired by its unchanged quotes (`restated`).
+ *
+ * An earlier edit may already have closed the model's id. It is then absent from the previous distillation, but
+ * still identifies a historical decision. Even a return to the original wording starts a new period of validity.
  */
 async function withFreshIdentitiesForRewrites(
   engine: Engine,
@@ -891,22 +894,27 @@ async function withFreshIdentitiesForRewrites(
   batch: DurableExtractionBatch,
   restated: ReadonlySet<string> = new Set(),
 ): Promise<DurableExtractionBatch> {
-  const reused = batch.facts.filter((fact) => fact.status !== "deleted" && previousIds.includes(fact.id) && !restated.has(fact.id))
-  if (reused.length === 0) return batch
-  const rows = await engine.db.query<{ readonly id: string; readonly statement: string }>(
-    `SELECT f.id, f.statement FROM facts f
-      WHERE f.tenant = $1 AND f.id = ANY($2::text[]) AND f.status <> 'deleted'
-        AND NOT EXISTS (SELECT 1 FROM memory_provenance p
-                         WHERE p.tenant = f.tenant AND p.memory_kind = 'fact' AND p.memory_id = f.id
-                           AND p.entry_id = $3 AND p.state = 'live')`,
-    [engine.tenant, reused.map((fact) => fact.id), entryId],
+  const candidates = batch.facts.filter((fact) => fact.status !== "deleted")
+  if (candidates.length === 0) return batch
+  const previous = previousIds.filter((id) => !restated.has(id))
+  const rows = await engine.db.query<{ readonly id: string; readonly statement: string; readonly closed: boolean }>(
+    `SELECT f.id, f.statement, f.status = 'deleted' AS closed FROM facts f
+      WHERE f.tenant = $1 AND f.id = ANY($2::text[])
+        AND ((f.status = 'deleted' AND starts_with(f.review_state, $4))
+          OR (f.status <> 'deleted' AND f.id = ANY($5::text[])
+            AND NOT EXISTS (SELECT 1 FROM memory_provenance p
+                             WHERE p.tenant = f.tenant AND p.memory_kind = 'fact' AND p.memory_id = f.id
+                               AND p.entry_id = $3 AND p.state = 'live')))`,
+    [engine.tenant, candidates.map((fact) => fact.id), entryId, SUPERSEDED_STATE_PREFIX + EDIT_SUPERSEDE_SUFFIX, previous],
   )
-  const stored = new Map(rows.rows.map((row) => [row.id, normalizeMemoryText(row.statement)]))
+  const stored = new Map(rows.rows.map((row) => [row.id, row]))
   const suffix = hashParts(["edit-identity", versionId]).slice(0, 10)
   const renamed = new Map<string, string>()
-  for (const fact of reused) {
+  for (const fact of candidates) {
     const before = stored.get(fact.id)
-    if (before !== undefined && before !== normalizeMemoryText(fact.statement)) renamed.set(fact.id, `${fact.id}~${suffix}`)
+    if (before !== undefined && (before.closed || normalizeMemoryText(before.statement) !== normalizeMemoryText(fact.statement))) {
+      renamed.set(fact.id, `${fact.id}~${suffix}`)
+    }
   }
   if (renamed.size === 0) return batch
   return {

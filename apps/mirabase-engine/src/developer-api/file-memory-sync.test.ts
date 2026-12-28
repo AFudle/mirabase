@@ -480,8 +480,7 @@ describe("replaced_by on a fact an edit of its file superseded", () => {
 
   test("edited twice: both old values name the current one, through the value in between", async () => {
     const o = await open(EVIDENCE)
-    // The stand-in derives the id from the subject; a subject that changes with each revision gives each value its own
-    // id, so the chain is 300 → 90 → 60 (with the same id each time the model would overwrite the first value in place).
+    // Changing the subject makes the stand-in return a different id for each revision.
     const plan = (revision: number, ttl: number) => `# Cache plan\n\nThe Redis cache TTL of revision ${String(revision)} is ${String(ttl)} seconds.\n`
     const { entry } = await sync(o, "/docs/plan.md", plan(1, 300))
     await sync(o, "/docs/plan.md", plan(2, 90))
@@ -493,6 +492,30 @@ describe("replaced_by on a fact an edit of its file superseded", () => {
       ["The Redis cache TTL of revision 1 is 300 seconds.", { id: now?.id, text: now?.text }],
       ["The Redis cache TTL of revision 2 is 90 seconds.", { id: now?.id, text: now?.text }],
     ])
+  }, 120_000)
+
+  test.each(["Tuesday", "Friday"])("Friday → Monday → %s with the same model id preserves both earlier decisions", async (day) => {
+    const o = await open(EVIDENCE)
+    const path = "/decisions/release.md"
+    const friday = "The release is on Friday."
+    const monday = "The release is on Monday."
+    const final = `The release is on ${day}.`
+    const { entry } = await sync(o, path, friday)
+    const first = await current(o, friday)
+    await sync(o, path, monday)
+    const second = await current(o, monday)
+    await sync(o, path, final)
+    const latest = await current(o, final)
+
+    expect(await texts(o, entry)).toEqual([final])
+    expect(latest?.supersedes).toBe(second?.id)
+    const replacement = { id: latest?.id, text: final }
+    expect(await byId(o, first?.id ?? "")).toMatchObject({ text: friday, status: "superseded", replaced_by: replacement })
+    expect(await byId(o, second?.id ?? "")).toMatchObject({
+      text: monday, status: "superseded", supersedes: first?.id, replaced_by: replacement,
+    })
+    expect(new Set([first?.id, second?.id, latest?.id]).size).toBe(3)
+    expect(await texts(o, entry, "superseded")).toEqual([friday, monday])
   }, 120_000)
 
   test("the new value forgotten: the old one no longer names it", async () => {
