@@ -6,11 +6,11 @@ import { afterEach, describe, expect, test } from "vitest"
 
 import { countContextTokens } from "../adapters/context-tokenizer.js"
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
-import { processUntilIdle } from "../ingest.js"
+import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
-import { FILE_ENV } from "./file-test-support.js"
+import { FILE_ENV, fileClient } from "./file-test-support.js"
 import { TREE_SPACE } from "./tree-test-support.js"
 
 // `output: "memories"` on `POST /v2/retrieval/search`: the same search, answered with the memory statements the hits
@@ -123,6 +123,95 @@ async function talk(at: Opened, sessionId: string, day: number, fact: string): P
 }
 
 describe("memory statements instead of passages", () => {
+  test("memory-only search keeps a confirmed file date out while its source is stale or a new edit is pending", async () => {
+    const at = await open(EVIDENCE)
+    const writer = await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] })
+    const files = fileClient(at.app, () => writer.token)
+    const path = "/launch.md"
+    const before = await files.write(path, "The product launch is on March 3.")
+    await processUntilIdle(at.fixture.engine)
+    const list = await send(at, "GET", `/v2/memories?space_id=${TREE_SPACE}`)
+    expect(list.status).toBe(200)
+    const [memory] = (await list.json() as { data: Memory[] }).data
+    if (!memory) throw new Error("missing launch memory")
+    expect(memory.entry_id).toBe(before.entry.id)
+    const route = `/v2/memories/${encodeURIComponent(memory.id)}`
+    const review = await send(at, "POST", route + "/review", { decision: "confirm" })
+    expect(review.status, await review.clone().text()).toBe(200)
+    const request = { query: "product launch", output: "memories" }
+    expect((await search(at, request)).memories?.map(item => item.id)).toEqual([memory.id])
+
+    const attached = async () => {
+      const response = await send(at, "POST", "/v2/retrieval/context", { task: request.query, tier: "fast" })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const pack = await response.json() as { items: { memory?: Memory }[] }
+      return pack.items.map(item => item.memory?.id)
+    }
+    expect(await attached()).toContain(memory.id)
+
+    // A stale row may still have a searchable copy of its words. Keep the passage but omit the judgment.
+    const stale = await at.fixture.admin.query(
+      "UPDATE memory_provenance SET state = 'stale' WHERE memory_id = $1 AND entry_id = $2 AND state = 'live' RETURNING entry_id",
+      [memory.id, before.entry.id],
+    )
+    expect(stale.rows).toHaveLength(1)
+    expect.soft((await search(at, request)).memories).toEqual([])
+    expect.soft(await attached()).not.toContain(memory.id)
+    expect((await search(at, { query: request.query })).data.map(item => item.entry_id)).toContain(before.entry.id)
+    await at.fixture.admin.query("UPDATE memory_provenance SET state = 'live' WHERE memory_id = $1 AND entry_id = $2", [memory.id, before.entry.id])
+    const point = (await at.fixture.admin.query<{ at: string }>(
+      `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+    )).rows[0]?.at
+    expect(point).toBeDefined()
+
+    // Leave the edit in the queue. An explicit review read still returns the approved record.
+    await files.write(path, "The product launch is on April 8.")
+    expect(await (await send(at, "GET", route)).json()).toMatchObject({ status: "confirmed" })
+    expect.soft((await search(at, request)).memories).toEqual([])
+    expect((await search(at, { ...request, as_of: point })).memories?.map(item => item.id)).toEqual([memory.id])
+
+    // A further edit can restore the reviewed wording before either version has been re-extracted.
+    const restored = await files.write(path, "Plan. The product launch is on March 3.")
+    const published = async () => (await at.fixture.admin.query(
+      "SELECT 1 FROM entries WHERE id = $1 AND current_version_id = $2", [before.entry.id, restored.version_id],
+    )).rows.length === 1
+    for (let step = 0; step < 30 && !await published(); step++) {
+      expect(await processOneJob(at.fixture.engine, undefined, { classes: [0] })).toBe(true)
+    }
+    expect(await published()).toBe(true)
+    expect((await search(at, request)).memories?.map(item => item.id)).toEqual([memory.id])
+    await processUntilIdle(at.fixture.engine)
+    expect((await search(at, request)).memories?.map(item => item.text)).toEqual(["The product launch is on March 3."])
+  })
+
+  test("reprocessing a file does not hide a supported statement or revive an old version of its evidence", async () => {
+    const at = await open(EVIDENCE)
+    const files = fileClient(at.app, () => at.admin.token)
+    const text = "The product launch is on March 3."
+    const first = await files.write("/launch.md", text)
+    await processUntilIdle(at.fixture.engine)
+    await files.write("/launch.md", "Plan. " + text)
+    await processUntilIdle(at.fixture.engine)
+    const read = async () => (await search(at, { query: "product launch", output: "memories" })).memories
+    const [memory] = await read() ?? []
+    if (!memory) throw new Error("missing confirmed file memory")
+    const repeat = await send(at, "POST", `/v2/entries/${first.entry.id}/reprocess`)
+    expect(repeat.status, await repeat.clone().text()).toBe(202)
+    expect(await read()).toMatchObject([{ id: memory.id }])
+
+    // The ledger covers the published file. It cannot override evidence pointing to the wrong version.
+    const updated = await at.fixture.admin.query(
+      "UPDATE memory_provenance SET version_id = $1 WHERE memory_id = $2 AND entry_id = $3 AND state = 'live' AND version_id <> $1 RETURNING entry_id",
+      [first.version_id, memory.id, first.entry.id],
+    )
+    expect(updated.rows).toHaveLength(1)
+    expect(await read()).toEqual([])
+
+    // Before provenance was recorded, the ledger was the only signal.
+    await at.fixture.admin.query("DELETE FROM memory_provenance WHERE memory_id = $1 AND entry_id = $2", [memory.id, first.entry.id])
+    expect(await read()).toMatchObject([{ id: memory.id }])
+  })
+
   test("each statement once, with its source Entry and times; the ids are the ones /v2/memories serves", async () => {
     const at = await open(EVIDENCE)
     const peanuts = await talk(at, "s-1", 1, "By the way, I am allergic to peanuts.")

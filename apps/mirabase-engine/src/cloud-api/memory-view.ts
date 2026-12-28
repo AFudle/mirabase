@@ -178,6 +178,8 @@ export type MemorySource = { readonly memory_id: string; readonly entry_id: stri
 type OutputRow = Omit<MemoryRow, "created_at" | "updated_at"> & {
   readonly created_text: string
   readonly updated_text: string
+  /** Computed for current retrieval only. A readable revision can still end the previous value. */
+  readonly supported?: boolean
   /** Only in the list of forgotten memories. */
   readonly forgotten_text?: string | null
   /** Only in the list of forgotten memories: the `reason` of its own `forgotten` row (`forgottenByOf`). */
@@ -279,7 +281,10 @@ function entryBranch(params: unknown[], auth: AuthContext, input: {
     WHERE ${clauses.join(" AND ")}`
 }
 
+type Retrieval = "search" | "context"
+
 type FactBranchInput = {
+  readonly retrieval?: Retrieval | undefined
   readonly memoryId?: string | undefined
   /** Fetches a batch of ids at once (the facts behind retrieval hits). */
   readonly memoryIds?: readonly string[]
@@ -337,6 +342,24 @@ function shiftedStatusSql(): string {
            `
 }
 
+/**
+ * A reviewed fact can outlive its source. Search has no passage warning while an edit is pending.
+ * A reprocess of the published version is not an edit. Context checks the cited published version.
+ * A fact with no source rows can rely on its extraction ledger. Explicitly stale rows cannot.
+ */
+function fileSupportSql(retrieval: Retrieval): string {
+  const published = retrieval === "context" ? "" : `(e.latest_version_id = e.current_version_id OR EXISTS (
+    SELECT 1 FROM reprocess_requests rr WHERE rr.tenant = e.tenant AND rr.entry_id = e.id
+      AND rr.source_version_id = e.current_version_id AND rr.target_version_id = e.latest_version_id
+  )) AND `
+  return `(e.source_type <> 'file' OR (${published}COALESCE((
+    SELECT bool_or(p.state = 'live' AND p.version_id IS NOT NULL AND p.version_id = e.current_version_id)
+      FROM memory_provenance p
+     WHERE p.tenant = f.tenant AND p.memory_kind = 'fact' AND p.memory_id = f.id
+       AND p.entry_id = e.id AND p.origin = 'source'
+  ), ledger.version_id = e.current_version_id))) IS TRUE`
+}
+
 function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput): string {
   const scope = entryVisibility(params, auth)
   const { at } = input
@@ -371,6 +394,7 @@ function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput
       "e.memory_exclude = FALSE",
     ]),
   ]
+  const support = input.retrieval === undefined ? "" : `, ${fileSupportSql(input.retrieval)} AS supported`
   const groupColumns = input.grouping === true ? `, ${entryCellSql("e")} AS cell, ${statementKeySql(statement)} AS statement_key` : ""
   // Before its closing a rejected fact was a candidate, a corrected candidate a candidate, a corrected fact confirmed.
   // Without a moment the statement is byte-identical to what it was before `as_of` existed, so the fragments carry
@@ -395,7 +419,7 @@ function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput
            WHEN f.status = 'superseded' THEN 'superseded'
            ELSE 'confirmed' END AS status,
       ${statement} AS text, FALSE AS pinned, ${editSupersedesSql("f")} AS supersedes,
-      COALESCE(claim.valid_from, f.valid_from) AS valid_from, ${validTo}, f.created_at, f.created_at AS updated_at${groupColumns}
+      COALESCE(claim.valid_from, f.valid_from) AS valid_from, ${validTo}, f.created_at, f.created_at AS updated_at${groupColumns}${support}
     ${scope.from}
     JOIN facts f ON f.tenant = e.tenant AND f.id LIKE '${DISTILLED_FACT_ID_PREFIX}%' AND split_part(f.id, ':', 2) = e.id
       ${input.memoryId === undefined ? "" : `AND f.id = $${params.push(input.memoryId)}`}
@@ -536,12 +560,15 @@ export type RoutedMemory = {
  *
  * A public knowledge repository gets none, also not those distilled from a file it publishes: it serves the file.
  */
-export async function readConfirmedFactMemories(engine: Engine, auth: AuthContext, factIds: readonly string[], asOf?: AsOf): Promise<ReadonlyMap<string, RoutedMemory>> {
+export async function readConfirmedFactMemories(
+  engine: Engine, auth: AuthContext, factIds: readonly string[], asOf?: AsOf, retrieval?: Retrieval,
+): Promise<ReadonlyMap<string, RoutedMemory>> {
   const ids = auth.published_files_only === true ? [] : [...new Set(factIds)]
   if (ids.length === 0) return new Map()
   const db = scopeEngine(engine, auth).db
-  const rows = await confirmedFactRows(db, auth, ids, asOf)
-  const revised = await revisionsOf(db, auth, rows.map((row) => row.id), asOf)
+  const current = asOf === undefined ? retrieval : undefined
+  const rows = (await confirmedFactRows(db, auth, ids, asOf, current)).filter((row) => row.supported !== false)
+  const revised = await revisionsOf(db, auth, rows.map((row) => row.id), asOf, current)
   // The type is the fact's as stored now, also on a read `asOf` an earlier time: it is not versioned.
   const typed = await readCustomFields(db, auth.tenant_id, rows.map((row) => row.id))
   return new Map(rows.map((row) => {
@@ -551,7 +578,8 @@ export async function readConfirmedFactMemories(engine: Engine, auth: AuthContex
       id: row.id, kind: row.kind, text: row.text,
       ...(row.valid_from === null ? {} : { valid_from: row.valid_from }),
       ...(validTo === undefined ? {} : { valid_to: validTo }),
-      ...(revision === undefined ? {} : { replaced_by: { id: revision.current.id, text: revision.current.text } }),
+      // Retain the end date even when we can no longer quote the successor.
+      ...(revision === undefined || revision.current.supported === false ? {} : { replaced_by: { id: revision.current.id, text: revision.current.text } }),
       ...customFieldsView(typed.get(row.id)),
     }]
   }))
@@ -631,18 +659,23 @@ export async function readClosedMemoriesSince(db: Queryable, auth: AuthContext, 
   }
 }
 
-async function confirmedFactRows(db: Engine["db"], auth: AuthContext, ids: readonly string[], asOf?: AsOf): Promise<readonly OutputRow[]> {
-  return visibleFactRows(db, auth, ids, asOf, "status = 'confirmed'")
+async function confirmedFactRows(
+  db: Engine["db"], auth: AuthContext, ids: readonly string[], asOf?: AsOf, retrieval?: Retrieval,
+): Promise<readonly OutputRow[]> {
+  return visibleFactRows(db, auth, ids, asOf, "status = 'confirmed'", retrieval)
 }
 
 /** The facts of `ids` the caller can read (the list's visibility, at `asOf` when given) whose status passes `status`. */
-async function visibleFactRows(db: Engine["db"], auth: AuthContext, ids: readonly string[], asOf: AsOf | undefined, status: string): Promise<readonly OutputRow[]> {
+async function visibleFactRows(
+  db: Engine["db"], auth: AuthContext, ids: readonly string[], asOf: AsOf | undefined, status: string, retrieval?: Retrieval,
+): Promise<readonly OutputRow[]> {
   const params: unknown[] = []
   const at = memoryAsOf(params, asOf)
-  const branch = factBranch(params, auth, { memoryIds: ids, at })
+  const branch = factBranch(params, auth, { memoryIds: ids, at, retrieval })
+  const columns = retrieval === undefined ? OUTPUT_COLUMNS : `${OUTPUT_COLUMNS}, supported`
   const ctes = asOfCtes(params, auth, at, { factIds: ids })
   return (await db.query<OutputRow>(
-    `${ctes.length === 0 ? "" : `WITH ${ctes.join(",\n")} `}SELECT ${OUTPUT_COLUMNS} FROM (${branch}) AS memory WHERE text IS NOT NULL AND ${status}`, params,
+    `${ctes.length === 0 ? "" : `WITH ${ctes.join(",\n")} `}SELECT ${columns} FROM (${branch}) AS memory WHERE text IS NOT NULL AND ${status}`, params,
   )).rows
 }
 
@@ -661,7 +694,9 @@ const REVISION_HOPS = 8
  * value exists outside the read root. When a fact has several newer values the earliest is used. Without revision edges
  * this is a single query.
  */
-export async function revisionsOf(db: Engine["db"], auth: AuthContext, factIds: readonly string[], asOf?: AsOf): Promise<ReadonlyMap<string, Revision>> {
+export async function revisionsOf(
+  db: Engine["db"], auth: AuthContext, factIds: readonly string[], asOf?: AsOf, retrieval?: Retrieval,
+): Promise<ReadonlyMap<string, Revision>> {
   const next = new Map<string, Revision>()
   let frontier = factIds
   for (let hop = 0; hop < REVISION_HOPS && frontier.length > 0; hop += 1) {
@@ -670,7 +705,7 @@ export async function revisionsOf(db: Engine["db"], auth: AuthContext, factIds: 
     const edges = (await attributeSuccessorsOf(db, auth.tenant_id, frontier))
       .filter((edge) => asOf === undefined || new Date(edge.since).getTime() <= asOf.at.getTime())
     if (edges.length === 0) break
-    const readable = new Map((await confirmedFactRows(db, auth, [...new Set(edges.map((edge) => edge.successorFactId))], asOf)).map((row) => [row.id, row]))
+    const readable = new Map((await confirmedFactRows(db, auth, [...new Set(edges.map((edge) => edge.successorFactId))], asOf, retrieval)).map((row) => [row.id, row]))
     const reached = new Set<string>()
     for (const edge of edges) {
       const current = readable.get(edge.successorFactId)
