@@ -518,6 +518,35 @@ describe("replaced_by on a fact an edit of its file superseded", () => {
     expect(await texts(o, entry, "superseded")).toEqual([friday, monday])
   }, 120_000)
 
+  test.each([false, true])("an edit preserves the corrected fact for undo (earlier identical decision: %s)", async (repeated) => {
+    const o = await open(EVIDENCE)
+    const path = "/decisions/release.md"
+    const friday = "The release is on Friday."
+    const monday = "The release is on Monday."
+    const tuesday = "The release is on Tuesday."
+    const { entry } = await sync(o, path, friday)
+    if (repeated) {
+      await sync(o, path, monday)
+      await sync(o, path, friday)
+    }
+    const original = (await current(o, friday))?.id ?? ""
+    const correction = await ok(o, "POST", `/v2/memories/${encodeURIComponent(original)}/correct`, { text: monday })
+    const id = correction["id"] as string
+    await processUntilIdle(o.fixture.engine)
+
+    await sync(o, path, tuesday)
+    expect(await texts(o, entry)).toEqual([tuesday])
+    expect(await byId(o, original)).toMatchObject({ text: friday, status: "superseded" })
+    expect(await byId(o, id)).toMatchObject({ text: monday, supersedes: original })
+
+    // The file has moved on. Undo permits a later Friday without reinstating it over Tuesday.
+    expect(await ok(o, "POST", `/v2/memories/${encodeURIComponent(id)}/undo`)).toMatchObject({ status: "undone" })
+    await processUntilIdle(o.fixture.engine)
+    expect(await texts(o, entry)).toEqual([tuesday])
+    await sync(o, path, friday)
+    expect(await texts(o, entry)).toEqual([friday])
+  }, 120_000)
+
   test("the new value forgotten: the old one no longer names it", async () => {
     const o = await open(EVIDENCE)
     const { entry } = await sync(o, "/docs/plan.md", PLAN(300))

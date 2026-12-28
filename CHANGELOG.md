@@ -49,8 +49,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   entries with non-retryable `invalid_response`, and failing with `upload_incomplete` when a requested part is missing),
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
-- File memories keep their earlier decisions after repeated edits. When the extractor reused an ID, a second
-  change could overwrite the first decision and make its saved memory ID return the latest text (#646).
+- File memories keep their earlier decisions after repeated edits. Reusing a memory ID could overwrite the first
+  decision (#646) or break undo after a manual correction and a file edit.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so

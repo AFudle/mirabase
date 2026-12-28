@@ -34,7 +34,7 @@ import { durableEpisodeRelations } from "./episode-relations.js"
 import { isPrivateMemoryScope, withoutSuppressedFacts } from "./fact-suppressions.js"
 import { applyUserDirectives } from "./directive-retirement.js"
 import { pairEditReplacements, pairUnchangedRestatements } from "./edit-pairing.js"
-import { SUPERSEDED_STATE_PREFIX, standingFactSql } from "./fact-links.js"
+import { SUPERSEDED_STATE_PREFIX, closedFactSql, standingFactSql } from "./fact-links.js"
 
 export {
   CANDIDATE_REVIEW_STATE, DISTILLED_FACT_ID_PREFIX, distilledFactId, entryIdOfDistilledFact, liveFactSql,
@@ -883,8 +883,8 @@ async function versionText(engine: Engine, versionId: string): Promise<string | 
  * it by `editReplacements`. A fact whose quote still stands keeps its id (a rewording of a sentence that did not
  * change), and so does one `withCarriedIdentities` paired by its unchanged quotes (`restated`).
  *
- * An earlier edit may already have closed the model's id. It is then absent from the previous distillation, but
- * still identifies a historical decision. Even a return to the original wording starts a new period of validity.
+ * A closed id can be absent from the previous distillation and still identify a historical decision. A correction
+ * also needs that row to undo its suppression. Pending candidates stay eligible for review under their existing ids.
  */
 async function withFreshIdentitiesForRewrites(
   engine: Engine,
@@ -900,12 +900,12 @@ async function withFreshIdentitiesForRewrites(
   const rows = await engine.db.query<{ readonly id: string; readonly statement: string; readonly closed: boolean }>(
     `SELECT f.id, f.statement, f.status = 'deleted' AS closed FROM facts f
       WHERE f.tenant = $1 AND f.id = ANY($2::text[])
-        AND ((f.status = 'deleted' AND starts_with(f.review_state, $4))
-          OR (f.status <> 'deleted' AND f.id = ANY($5::text[])
+        AND ((f.status = 'deleted' AND ${closedFactSql("f")})
+          OR (f.status <> 'deleted' AND f.id = ANY($4::text[])
             AND NOT EXISTS (SELECT 1 FROM memory_provenance p
                              WHERE p.tenant = f.tenant AND p.memory_kind = 'fact' AND p.memory_id = f.id
                                AND p.entry_id = $3 AND p.state = 'live')))`,
-    [engine.tenant, candidates.map((fact) => fact.id), entryId, SUPERSEDED_STATE_PREFIX + EDIT_SUPERSEDE_SUFFIX, previous],
+    [engine.tenant, candidates.map((fact) => fact.id), entryId, previous],
   )
   const stored = new Map(rows.rows.map((row) => [row.id, row]))
   const suffix = hashParts(["edit-identity", versionId]).slice(0, 10)

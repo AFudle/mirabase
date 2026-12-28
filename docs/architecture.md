@@ -48,7 +48,8 @@ There is no separate message broker: jobs are rows in the main database. Workers
 An edit that replaces a decision preserves the superseded memory under its original ID. If a release moves
 from Friday to Monday and then back to Friday, the original Friday decision stays superseded and the new one has its own ID.
 With memory evidence enabled, `replaced_by` on either earlier decision leads to the current one while the chain
-remains readable.
+remains readable. A later file edit also preserves the original ID of a manually corrected fact. Undoing that
+correction lets a future extraction record the old wording again without replacing a newer decision in the file.
 
 ### A search or an answer
 
