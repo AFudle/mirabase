@@ -63,8 +63,6 @@ Template for each release. Keep the headings in this order and leave out the emp
   entries with non-retryable `invalid_response`, and failing with `upload_incomplete` when a requested part is missing),
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
-- Undoing a correction or restoring a forgotten memory after a file edit now marks a removed quote as stale.
-  Previously the old quote could appear current until the next extraction.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - MCP: `mira_forget` no longer says that a forgotten account memory can be restored, since forgetting one erases it
@@ -79,6 +77,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
+- Undoing a correction or restoring a forgotten memory after a file edit now marks a removed quote as stale.
+  Previously the old quote could appear current until the next extraction.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
