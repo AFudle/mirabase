@@ -345,19 +345,22 @@ function shiftedStatusSql(): string {
 /**
  * A reviewed fact can outlive its source. Search has no passage warning while an edit is pending.
  * A reprocess of the published version is not an edit. Context checks the cited published version.
- * A fact with no source rows can rely on its extraction ledger. Explicitly stale rows cannot.
+ * One quote may supply the event and another its date. Require all quotes for this wording, ignoring
+ * retired quotes from earlier wordings. Only a fact with no source rows can rely on its extraction ledger.
  */
 function fileSupportSql(retrieval: Retrieval): string {
   const published = retrieval === "context" ? "" : `(e.latest_version_id = e.current_version_id OR EXISTS (
     SELECT 1 FROM reprocess_requests rr WHERE rr.tenant = e.tenant AND rr.entry_id = e.id
       AND rr.source_version_id = e.current_version_id AND rr.target_version_id = e.latest_version_id
   )) AND `
-  return `(e.source_type <> 'file' OR (${published}COALESCE((
-    SELECT bool_or(p.state = 'live' AND p.version_id IS NOT NULL AND p.version_id = e.current_version_id)
+  return `(e.source_type <> 'file' OR (${published}(
+    SELECT CASE WHEN count(*) = 0 THEN ledger.version_id = e.current_version_id
+                ELSE bool_and(p.state = 'live' AND (p.version_id = e.current_version_id) IS TRUE)
+                     FILTER (WHERE p.state <> 'retired') END
       FROM memory_provenance p
      WHERE p.tenant = f.tenant AND p.memory_kind = 'fact' AND p.memory_id = f.id
        AND p.entry_id = e.id AND p.origin = 'source'
-  ), ledger.version_id = e.current_version_id))) IS TRUE`
+  ))) IS TRUE`
 }
 
 function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput): string {
