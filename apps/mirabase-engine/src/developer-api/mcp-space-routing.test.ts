@@ -112,73 +112,112 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   const path = "/decisions/release.md"
   const file = { kind: "file", path, space: DESIGN }
   const read = { ref: path, space: DESIGN }
-  const full = async (name: string, args: Record<string, unknown> = {}, token = code.token) => {
+  const full = async (token: string, name: string, args: Record<string, unknown> = {}) => {
     const result = await call("/mcp/full", name, { space_id: DESIGN, path, ...args }, token)
     expect(result.isError, result.content[0]?.text).toBe(false)
     return JSON.parse(result.content[0]?.text ?? "") as Record<string, unknown>
   }
 
   const visible = await call("/mcp/lean", "mira_list_spaces", {}, chat.token)
+  expect(visible.isError).toBe(false)
   expect(visible.structuredContent).toMatchObject({
     truncated: false,
     spaces: [{ id: DESIGN, access_role: "editor", writable_tools: expect.arrayContaining(["mira_save"]) }],
   })
   expect(visible.structuredContent).not.toHaveProperty("writes_blocked")
-  const who = await call("/mcp/full", "mira.whoami", {}, code.token)
-  expect(who.structuredContent).toMatchObject({
-    principal: { id: "principal-editor" }, key: { allowed_space_ids: [DESIGN] },
-    effective_capabilities: expect.arrayContaining(["knowledge:read", "knowledge:write"]),
-  })
-  const root = await call("/mcp/full", "mira.files.list", { space_id: DESIGN }, code.token)
-  expect(root.structuredContent).toMatchObject({ data: [] })
-  // Lean save has no create-only option. Reserve the path before the chat writes its decision.
+  for (const [client, principal] of [[code, "principal-editor"], [secondCode, "principal-reviewer"]] as const) {
+    const who = await call("/mcp/full", "mira.whoami", {}, client.token)
+    expect(who.isError).toBe(false)
+    expect(who.structuredContent).toMatchObject({
+      principal: { id: principal }, key: { allowed_space_ids: [DESIGN] },
+      effective_capabilities: expect.arrayContaining(["knowledge:read", "knowledge:write"]),
+    })
+    const root = await call("/mcp/full", "mira.files.list", { space_id: DESIGN }, client.token)
+    expect(root.isError).toBe(false)
+    expect(root.structuredContent).toMatchObject({ data: [] })
+  }
+
+  // Lean path reads return a path and version, but no entry id. Bind them to the reservation and the save receipt.
+  const identifier = (value: unknown) => {
+    if (typeof value !== "string" || value.trim() === "") throw new Error("Expected an entry or version id")
+    return value
+  }
   const reserve = { space_id: DESIGN, path, content: "Pending approval.", create_only: true }
-  const empty = await full("mira.files.write", reserve)
+  const empty = await full(code.token, "mira.files.write", reserve)
+  const entryId = identifier((empty["entry"] as { id: unknown }).id)
+  const entry = (version: string) => ({ id: entryId, space_id: DESIGN, latest_version_id: version, file: { path, etag: JSON.stringify(version) } })
+  const written = (receipt: Record<string, unknown>, previous?: string) => {
+    const version = identifier(receipt["version_id"])
+    expect(receipt).toMatchObject({ space_id: DESIGN, entry: entry(version), version_created: true })
+    expect(receipt["previous_version_id"]).toBe(previous)
+    expect(version).not.toBe(previous)
+    return version
+  }
+  const reserved = written(empty)
   const seen = await call("/mcp/lean", "mira_read", read, chat.token)
-  expect(seen.structuredContent).toMatchObject({ text: reserve.content, version_id: empty["version_id"], truncated: false })
-  const content = "The release is on Friday.\nChecks pending."
-  const first = await call("/mcp/lean", "mira_save", { ...file, content, if_match: empty["version_id"] }, chat.token)
-  expect(first.structuredContent).toMatchObject({
-    space_id: DESIGN, path, previous_version_id: empty["version_id"], version_id: expect.any(String),
+  expect(seen.isError).toBe(false)
+  expect(seen.structuredContent).toMatchObject({
+    path, text: reserve.content, version_id: reserved, etag: JSON.stringify(reserved), truncated: false,
   })
+  const content = "The release is on Friday.\nChecks pending."
+  const first = await call("/mcp/lean", "mira_save", { ...file, content, if_match: seen.structuredContent?.["version_id"] }, chat.token)
+  expect(first.isError).toBe(false)
+  expect(first.structuredContent).toMatchObject({
+    saved_as: "file", space_id: DESIGN, path, entry_id: entryId, previous_version_id: reserved, version_created: true,
+  })
+  const version = identifier(first.structuredContent?.["version_id"])
+  expect(version).not.toBe(reserved)
   const repeated = await call("/mcp/full", "mira.files.write", reserve, secondCode.token)
+  expect(repeated.isError).toBe(true)
   expect(repeated._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412 })
-  const version = first.structuredContent?.["version_id"]
-  const meta = await full("mira.files.read", { view: "meta" })
-  const etag = (meta["file"] as { etag: string }).etag
-  expect(etag).toBe(`"${String(version)}"`)
-  expect(await full("mira.files.read")).toMatchObject({ version_id: version, text: content })
-  expect(await full("mira.files.read", {}, secondCode.token)).toMatchObject({ version_id: version, text: content })
-  const edit = await full("mira.files.edit", { if_match: etag, edits: [{ old_text: "Friday", new_text: "Monday" }] })
-  expect(edit).toMatchObject({ previous_version_id: version, version_id: expect.any(String) })
-  expect(edit["version_id"]).not.toBe(version)
+
+  // Each editor obtains its own ETag and checks it against the complete text and the expected version.
+  const review = async (token: string, expected: string, text: string) => {
+    expect(await full(token, "mira.files.read")).toMatchObject({
+      entry_id: entryId, version_id: expected, text, content_window: { offset: 0, truncated: false },
+    })
+    const meta = await full(token, "mira.files.read", { view: "meta" })
+    expect(meta).toMatchObject(entry(expected))
+    return (meta["file"] as { etag: string }).etag
+  }
+  const etag = await review(code.token, version, content)
+  const secondEtag = await review(secondCode.token, version, content)
+  const edit = await full(code.token, "mira.files.edit", { if_match: etag, edits: [{ old_text: "Friday", new_text: "Monday" }] })
+  const moved = written(edit, version)
 
   // The other editor's line still matches. It must review the new decision before reporting progress.
-  const progress = { space_id: DESIGN, path, edits: [{ old_text: "Checks pending.", new_text: "Checks passed." }] }
-  const late = await call("/mcp/full", "mira.files.edit", { ...progress, if_match: etag }, secondCode.token)
-  expect(late._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412 })
-  const next = await full("mira.files.read", { view: "meta" }, secondCode.token)
-  const current = (next["file"] as { etag: string }).etag
-  expect(current).toBe(`"${String(edit["version_id"])}"`)
-  expect(await full("mira.files.read", {}, secondCode.token)).toMatchObject({
-    version_id: edit["version_id"], text: "The release is on Monday.\nChecks pending.",
-  })
-  const checked = await full("mira.files.edit", { ...progress, if_match: current }, secondCode.token)
-  expect(checked).toMatchObject({ previous_version_id: edit["version_id"], version_id: expect.any(String) })
-  expect(checked["version_id"]).not.toBe(edit["version_id"])
+  const progress = { edits: [{ old_text: "Checks pending.", new_text: "Checks passed." }] }
+  const late = await call("/mcp/full", "mira.files.edit", { space_id: DESIGN, path, ...progress, if_match: secondEtag }, secondCode.token)
+  expect(late.isError).toBe(true)
+  expect(late._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412, current_version_id: moved })
+  const current = await review(secondCode.token, moved, "The release is on Monday.\nChecks pending.")
+  const checked = await full(secondCode.token, "mira.files.edit", { ...progress, if_match: current })
+  const final = written(checked, moved)
 
   const stale = await call("/mcp/lean", "mira_save", { ...file, content: "The release is on Tuesday.", if_match: version }, chat.token)
   expect(stale.isError).toBe(true)
-  expect(stale._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412 })
+  expect(stale._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412, current_version_id: final })
+  const latest = "The release is on Monday.\nChecks passed."
   const fresh = await call("/mcp/lean", "mira_read", read, chat.token)
+  expect(fresh.isError).toBe(false)
   expect(fresh.structuredContent).toMatchObject({
-    path, version_id: checked["version_id"], text: "The release is on Monday.\nChecks passed.", truncated: false,
+    path, version_id: final, etag: JSON.stringify(final), text: latest, truncated: false,
   })
 
+  // A previously authorized editor must lose access on its next read. The remaining editor still sees the same file.
+  await fixture.admin.query("DELETE FROM space_acl WHERE tenant = 'tenant-acme' AND space_id = $1 AND principal_id = 'principal-reviewer'", [DESIGN])
+  const revoked = await call("/mcp/full", "mira.files.read", { space_id: DESIGN, path }, secondCode.token)
   const denied = await call("/mcp/lean", "mira_read", read, outsider.token)
-  expect(denied.isError).toBe(true)
-  expect(denied._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
-  expect(JSON.stringify(denied)).not.toContain("Monday")
+  for (const result of [revoked, denied]) {
+    expect(result.isError).toBe(true)
+    expect(result._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+    expect(result.structuredContent).toBeUndefined()
+    expect(JSON.stringify(result)).not.toContain("Monday")
+    expect(JSON.stringify(result)).not.toContain("Checks passed.")
+    expect(JSON.stringify(result)).not.toContain(entryId)
+    expect(JSON.stringify(result)).not.toContain(final)
+  }
+  await review(code.token, final, latest)
 })
 
 test("a chat limited to the shared Space cannot read or replace the caller's private decision", async () => {
