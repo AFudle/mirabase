@@ -92,7 +92,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   [Upgrading](docs/self-hosting.md#upgrading)).
 
 - A knowledge item now reads the statement and evidence together. If extraction changes a launch date during a
-  request, the response no longer pairs the new date with the previous extraction's quotes (#705).
+  request, the response no longer pairs the new date with the previous extraction's quotes. A fact list filtered
+  to the old date no longer returns the new one under that filter (#705, #709).
 
 ## [0.12.0] - 2026-12-26
 
