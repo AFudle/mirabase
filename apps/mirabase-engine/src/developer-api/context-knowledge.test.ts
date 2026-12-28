@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest"
 
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
-import { processUntilIdle } from "../ingest.js"
+import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
@@ -99,6 +99,39 @@ const pack = (at: Opened, task: string, extra: Readonly<Record<string, unknown>>
 const knowledgeItems = (body: Pack): readonly Item[] => body.items.filter((item) => item.selected_by === "knowledge")
 
 describe("knowledge items in the context pack", () => {
+  test("a file that drops a date stops counting as independent support before the next extraction", async () => {
+    const at = await open(ON)
+    const original = "Releases ship on 2026-10-03."
+    const plan = await write(at, "/plan.md", "# Release plan\n\n" + original + "\n")
+    const path = "/calendar.md"
+    const calendar = await write(at, path, "# Calendar\n\n" + original + "\n")
+    const read = async () => {
+      const body = await pack(at, "When do releases ship according to /plan.md?")
+      const item = knowledgeItems(body).find((i) => i.text === original)
+      expect(item, JSON.stringify(body.items)).toBeDefined()
+      return { entry: item?.entry_id, sources: item?.memory?.sources, rendered: body.rendered?.text }
+    }
+    expect((await read()).sources).toEqual({ files: 2, independent: 2 })
+    const edit = await ok<{ version_id: string }>(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(path)}`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+      body: "# Calendar\n\nReleases ship on 2026-10-19.\n",
+    }))
+    expect.soft((await read()).sources).toEqual({ files: 1, independent: 1 })
+    const published = async () => (await at.fixture.admin.query(
+      "SELECT 1 FROM entries WHERE id = $1 AND current_version_id = $2", [calendar, edit.version_id],
+    )).rows.length > 0
+    for (let step = 0; step < 30 && !await published(); step++) {
+      expect(await processOneJob(at.fixture.engine, undefined, { classes: [0] })).toBe(true)
+    }
+    expect(await published()).toBe(true)
+    const after = await read()
+    expect(after.entry).toBe(plan)
+    expect.soft(after.sources).toEqual({ files: 1, independent: 1 })
+    expect.soft(after.rendered).not.toContain("in 2 files")
+    await processUntilIdle(at.fixture.engine)
+    expect((await read()).sources).toEqual({ files: 1, independent: 1 })
+  })
+
   test("on: the passage becomes the fact's quote, cited by the same entry and version, with the statement and source counts", async () => {
     const at = await open(ON)
     const ids = [await write(at, "/design/cache.md", CACHE), await write(at, "/design/cache-copy.md", CACHE)]

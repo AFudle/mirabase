@@ -1278,9 +1278,11 @@ export type VisibleFactRow = OutputRow & { readonly cell: string; readonly state
 
 export function visibleFactRowsSql(params: unknown[], auth: AuthContext, input: {
   readonly memoryIds?: readonly string[]; readonly spaceId?: string; readonly excludeDormant?: boolean
+  /** A corroborating file has no passage on which to flag a pending change. Use the current search check. */
+  readonly currentSupport?: boolean
 }): string {
-  const branch = factBranch(params, auth, { ...input, grouping: true })
-  return `SELECT ${OUTPUT_COLUMNS}, cell, statement_key FROM (${branch}) AS memory WHERE text IS NOT NULL`
+  const branch = factBranch(params, auth, { ...input, grouping: true, retrieval: input.currentSupport ? "search" : undefined })
+  return `SELECT ${OUTPUT_COLUMNS}, cell, statement_key FROM (${branch}) AS memory WHERE text IS NOT NULL${input.currentSupport ? " AND supported" : ""}`
 }
 
 /** The memory-entry branch (memories written directly) of one Space, in the same output shape. */

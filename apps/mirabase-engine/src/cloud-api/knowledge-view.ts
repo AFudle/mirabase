@@ -1094,8 +1094,7 @@ type ContextMemberRow = { readonly id: string; readonly entry_id: string; readon
  * The knowledge items behind the distilled facts a context pack carries (`MIRABASE_CONTEXT_KNOWLEDGE`,
  * `recall/context-router/knowledge-facts.ts`): of `facts`, the document facts of the project cell the caller can read
  * (the predicate of `GET /v2/knowledge/items/{id}`), each with its quotes from the entry it was distilled from and the
- * files and independent sources of its statement group, counted over what the caller can read, as the item read counts
- * them. A fact that is not a document fact, or not readable, is absent.
+ * files and independent sources that still support the statement within the caller's scope.
  *
  * Three statements on one connection plus one document read per Space, all bounded by the ids of the pack: the facts
  * themselves; the facts of the same Spaces whose statement key matches (a narrow prefilter on the facts table, then the
@@ -1133,7 +1132,9 @@ export async function readContextKnowledgeFacts(
       [auth.tenant_id, [...new Set(own.flatMap((row) => row.space_id ?? []))], [...new Set(own.map((row) => row.statement_key))]],
     )).rows.map((row) => row.id)
     const memberParams: unknown[] = []
-    const memberVisible = visibleFactRowsSql(memberParams, auth, { memoryIds: [...new Set([...candidates, ...own.map((row) => row.id)])] })
+    const memberVisible = visibleFactRowsSql(memberParams, auth, {
+      memoryIds: [...new Set([...candidates, ...own.map((row) => row.id)])], currentSupport: true,
+    })
     const memberWhere = documentFilter(memberParams, "vis")
     const members = (await tx.query<ContextMemberRow>(
       `/* context-knowledge-group */ WITH vis AS MATERIALIZED (${memberVisible})
@@ -1166,7 +1167,9 @@ export async function readContextKnowledgeFacts(
     if (wanted.get(row.id) !== row.entry_id) return []
     const quotes = quotesOf(row.fact_sources, row.entry_id)
     if (quotes.length === 0) return []
-    const entryIds = [...(groups.get(groupKey(row)) ?? new Set([row.entry_id]))]
+    const supporting = groups.get(groupKey(row))
+    if (!supporting?.has(row.entry_id)) return []
+    const entryIds = [...supporting]
     return [[row.id, {
       quotes,
       files: Math.max(1, entryIds.length),
