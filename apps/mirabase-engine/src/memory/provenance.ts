@@ -129,6 +129,14 @@ export async function syncFactProvenance(
   if (factIds.length === 0) return
   // `written_version_id` (migration 0140) is set only when the row is inserted: an existing row keeps the version it
   // was first written from (`readMemoryWriters`), so the update below leaves it alone.
+  // Publication checks live rows, but skips the rows closeFacts retired during a correction. If the file
+  // changed in the meantime, apply the same missing-quote check when undo brings the row back. Undo restores
+  // ledger membership first. Use that extraction version because a previous undo may have updated p.version_id.
+  const missedEdit = `p.state = 'retired' AND p.reason IN ('tombstoned', 'closed') AND p.origin = 'source'
+                        AND p.quote_hash <> '${EMPTY_QUOTE_HASH}' AND EXCLUDED.byte_start IS NULL
+                        AND EXISTS (SELECT 1 FROM entry_distillations d
+                                     WHERE d.tenant = p.tenant AND d.entry_id = p.entry_id
+                                       AND p.memory_id = ANY(d.fact_ids) AND d.version_id <> EXCLUDED.version_id)`
   const ids = [...new Set(factIds)]
   await db.query(
     `WITH ${CITED_CTE}, anchored AS (
@@ -159,8 +167,12 @@ export async function syncFactProvenance(
            via_memory_id = NULL,
            state = CASE WHEN EXCLUDED.state = 'trashed' THEN 'trashed'
                         WHEN p.state = 'stale' AND EXCLUDED.byte_start IS NULL THEN 'stale'
+                        WHEN ${missedEdit} THEN 'stale'
                         ELSE 'live' END,
-           reason = CASE WHEN p.state = 'stale' AND EXCLUDED.byte_start IS NULL AND EXCLUDED.state <> 'trashed' THEN p.reason ELSE 'written' END,
+           reason = CASE WHEN EXCLUDED.state = 'trashed' THEN 'written'
+                         WHEN p.state = 'stale' AND EXCLUDED.byte_start IS NULL THEN p.reason
+                         WHEN ${missedEdit} THEN 'version_switched'
+                         ELSE 'written' END,
            memory_status = CASE WHEN EXCLUDED.state = 'trashed' THEN p.memory_status END,
            state_changed_at = CASE
              WHEN p.state = (CASE WHEN EXCLUDED.state = 'trashed' THEN 'trashed'
