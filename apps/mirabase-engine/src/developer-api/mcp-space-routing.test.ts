@@ -204,18 +204,31 @@ test("a decision shared across lean and full MCP tools survives a stale save and
     path, version_id: final, etag: JSON.stringify(final), text: latest, truncated: false,
   })
 
-  // A previously authorized editor must lose access on its next read. The remaining editor still sees the same file.
+  // An old citation and a matching ETag identify content. Neither grants access after revocation.
+  const target = { space_id: DESIGN, path }
+  const history = { ...target, version }
+  const original = await full(secondCode.token, "mira.files.read", history)
+  expect(original).toMatchObject({ entry_id: entryId, version_id: version, text: content })
+  const currentEtag = await review(secondCode.token, final, latest)
   await fixture.admin.query("DELETE FROM space_acl WHERE tenant = 'tenant-acme' AND space_id = $1 AND principal_id = 'principal-reviewer'", [DESIGN])
-  const revoked = await call("/mcp/full", "mira.files.read", { space_id: DESIGN, path }, secondCode.token)
-  const denied = await call("/mcp/lean", "mira_read", read, outsider.token)
-  for (const result of [revoked, denied]) {
+  const reopen = (if_match: string) => call("/mcp/full", "mira.files.edit", {
+    ...target, if_match, edits: [{ old_text: "Checks passed.", new_text: "Checks reopened." }],
+  }, secondCode.token)
+  for (const result of [
+    await call("/mcp/full", "mira.files.read", target, secondCode.token),
+    await call("/mcp/full", "mira.files.read", history, secondCode.token),
+    await call("/mcp/lean", "mira_read", read, secondCode.token),
+    await reopen(currentEtag),
+    await reopen(secondEtag),
+    await call("/mcp/lean", "mira_read", read, outsider.token),
+  ]) {
     expect(result.isError).toBe(true)
     expect(result._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
     expect(result.structuredContent).toBeUndefined()
-    expect(JSON.stringify(result)).not.toContain("Monday")
-    expect(JSON.stringify(result)).not.toContain("Checks passed.")
-    expect(JSON.stringify(result)).not.toContain(entryId)
-    expect(JSON.stringify(result)).not.toContain(final)
+    // A stale edit must not disclose the new version in a 412 as it did for the authorized editor.
+    for (const value of ["current_version_id", "Friday", "Monday", "Checks passed.", entryId, version, final]) {
+      expect(JSON.stringify(result)).not.toContain(value)
+    }
   }
   await review(code.token, final, latest)
 })

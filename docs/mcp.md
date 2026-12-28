@@ -693,9 +693,11 @@ Stop if a check fails. Keep transcripts and credentials private. Only save text 
 4. **Try two editors.** Once both clients have read Friday, approve a change to Monday in Claude Code. An edit from Codex using its Friday ETag must fail with `412 precondition_failed` even if it only changes the second line. Repeat step 3 in Codex using the version from Claude Code's edit. Review Monday and approve changing “Checks pending.” to “Checks passed.” Check that each edit receipt names the same entry and its `previous_version_id` matches the reviewed version.
 5. **Return to ChatGPT.** Select Mirabase and ask “Read `/decisions/release.md` again with `mira_read` in `space: "SPACE_ID"`. Quote the release sentence, cite the path and version, and report the checks.” Expect “The release is on Monday.” and “Checks passed.” at the version Codex returned.
 
-Ask for a fresh read each time. If the text is truncated, the version is missing or access was withdrawn, report that you cannot verify the date. Memory extraction runs separately. An idle chat receives no push updates.
+Ask for a fresh read each time. If the text is truncated or the version is missing, report that you cannot verify the date. Memory extraction runs separately. An idle chat receives no push updates.
 
-The [integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) exercises these calls on a local engine with separate scoped keys. It checks that removing one editor's Space membership blocks that editor's next read while the other editor can still read the final version. It also covers stale writes, nonmember access and a private file at the same path. It does not exercise hosted sign-in or the apps themselves.
+If an edit returns `412 precondition_failed`, read the file again and review the change before retrying. A citation or an ETag identifies a version but grants no access. After an editor loses Space membership, reads of current and past versions return `404`. Edits also return `404` with a current or stale ETag. If the file is unavailable, stop and report that you cannot verify the date.
+
+The [integration test](../apps/mirabase-engine/src/developer-api/mcp-space-routing.test.ts) exercises these calls on a local engine with separate scoped keys. It checks stale writes, loss of membership, nonmember access and a private file at the same path. It does not exercise hosted sign-in or the apps themselves.
 
 ### All clients on this machine
 
