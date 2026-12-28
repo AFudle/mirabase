@@ -37,7 +37,7 @@ export type IngestFactsOptions = {
   readonly releaseWithdrawn?: true
   /**
    * Where the quotes were seen when they were distilled (`ProvenanceAnchor`): a quote is then located inside that
-   * window. A candidate confirmation can reuse a verified hit on the same document.
+   * window. Candidate confirmation and correction undo can reuse the fact's verified hit on the same document.
    */
   readonly anchors?: readonly ProvenanceAnchor[]
 }

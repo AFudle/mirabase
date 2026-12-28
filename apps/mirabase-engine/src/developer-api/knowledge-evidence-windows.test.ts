@@ -3,12 +3,13 @@ import { afterEach, describe, expect, test } from "vitest"
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
 import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
+import { syncFactProvenance } from "../memory/provenance.js"
 import { MASKED_SENTENCE } from "../recall/directive-masking.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, statementsOf } from "../testing/round-trips.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
 import { FILE_ENV, fileClient } from "./file-test-support.js"
-import { TREE_SPACE } from "./tree-test-support.js"
+import { TREE_SPACE, TREE_TENANT } from "./tree-test-support.js"
 
 // The windows of text around a quote (`GET /v2/knowledge/items/{id}?view=evidence`, `mira.knowledge.get`):
 // - forget requests: a window is a passage of a source, so a forget request masks it as it masks the passage in retrieval.
@@ -60,7 +61,7 @@ const distiller: FactExtractor = {
 type Json = Record<string, unknown>
 type Opened = { readonly fixture: ApiKeyFixture; readonly app: ApiKeyFixture["app"]; readonly admin: SeededApiKey }
 type Evidence = { readonly entry_id: string; readonly version_id: string; readonly quote: string; readonly char_start: number; readonly char_end: number; readonly window_before: string; readonly window_after: string }
-type Fact = { readonly id: string; readonly text: string }
+type Fact = { readonly id: string; readonly memory_id: string; readonly text: string }
 
 let opened: Opened | undefined
 
@@ -229,13 +230,29 @@ test("two extraction windows citing the same words cannot lend each other a sect
     },
   })
   const middle = "Background for the release team.\n".repeat(205)
-  const entry = await write(at, "/plans.md", `${archived}\n\n${quote}\n\n${middle}\n${approved}\n\n${quote}`)
+  const prefix = `${archived}\n\n${quote}\n\n${middle}\n${approved}\n\n`
+  const entry = await write(at, "/plans.md", prefix + quote)
   for (const statement of [decision, history]) {
     const row = await evidenceOf(at, statement)
     expect(row).toMatchObject({ entry_id: entry, quote, stale: false })
     expectUnlocated(row)
   }
   expect(await mcpEvidence(at, decision)).not.toContain(archived)
+
+  // When reviewing a batch, a verified hit for one fact cannot locate its sibling.
+  const items = await facts(at)
+  const id = (text: string) => items.find((item) => item.text === text)?.memory_id
+  const decisionId = id(decision)
+  const historyId = id(history)
+  if (!decisionId || !historyId) throw new Error("missing plan")
+  const { version_id } = await evidenceOf(at, decision)
+  const anchor = {
+    memoryId: decisionId, entryId: entry, versionId: version_id, quote,
+    start: [...prefix].length, end: [...(prefix + quote)].length,
+  }
+  await syncFactProvenance(at.fixture.admin, TREE_TENANT, [decisionId, historyId], [anchor])
+  expect(await evidenceOf(at, decision)).toMatchObject({ char_start: anchor.start, char_end: anchor.end })
+  expectUnlocated(await evidenceOf(at, history))
 })
 
 test.each(["verified", "different hash", "split UTF-8", "missing end"] as const)("confirming a candidate checks its repeated quote (%s)", async (location) => {
@@ -276,6 +293,12 @@ test.each(["verified", "different hash", "split UTF-8", "missing end"] as const)
   if (location !== "verified") return expectUnlocated(evidence)
   expect(evidence).toMatchObject({ char_start: [...prefix].length, char_end: [...(prefix + quote)].length })
   expect(evidence.window_before.endsWith(approved)).toBe(true)
+  const correct = `/v2/memories/${encodeURIComponent(candidate.memory_id)}/correct`
+  for (let round = 0; round < 2; round++) {
+    const corrected = await ok<{ id: string }>(await send(at, "POST", correct, { text: "The release is on Friday." }))
+    await ok(await send(at, "POST", `/v2/memories/${encodeURIComponent(corrected.id)}/undo`))
+    expect(await evidenceOf(at, quote)).toEqual(evidence)
+  }
 }, 120_000)
 
 test("a repeated quote needs its extraction window to identify the right occurrence", async () => {

@@ -191,6 +191,8 @@ export async function syncFactProvenance(
  * window it came from instead of at its first occurrence (`span_method = 'window'`).
  */
 export type ProvenanceAnchor = {
+  /** A hit reused during review belongs only to the fact it was verified for. */
+  readonly memoryId?: string
   readonly entryId: string
   /** The version whose document the window was cut from; the anchor is used only for rows at that version. */
   readonly versionId: string
@@ -215,33 +217,40 @@ function documentHashSql(d: string): string {
 }
 
 /**
- * Confirming a candidate changes its review state without extracting it again. Reuse its exact window hits as
+ * Confirmation and correction undo change the review state without extracting the facts again. Reuse window hits as
  * anchors only on the same document. Matching the nonempty UTF-8 quote also proves the start is a character boundary.
  */
-export async function candidateWindowAnchors(
+export async function reviewWindowAnchors(
   db: Queryable,
   tenant: string,
-  input: { readonly memoryId: string; readonly entryId: string; readonly versionId: string | null },
+  sources: readonly { readonly memoryId: string; readonly entryId: string; readonly versionId: string | null }[],
+  state: "live" | "retired",
 ): Promise<readonly ProvenanceAnchor[]> {
-  const { memoryId, entryId, versionId } = input
-  if (versionId === null) return []
-  const { rows } = await db.query<{ quote: string; start_at: number }>(
-    `SELECT o.quote, char_length(convert_from(substring(d.bytes FROM 1 FOR p.byte_start), 'UTF8')) AS start_at
-       FROM memory_provenance p
+  if (sources.length === 0) return []
+  type Hit = { memory_id: string; entry_id: string; version_id: string; quote: string; start_at: number }
+  const { rows } = await db.query<Hit>(
+    `SELECT p.memory_id, p.entry_id, p.version_id, o.quote,
+            char_length(convert_from(substring(d.bytes FROM 1 FOR p.byte_start), 'UTF8')) AS start_at
+       FROM unnest($2::text[], $3::text[], $4::text[]) s(memory_id, entry_id, version_id)
+       JOIN memory_provenance p ON p.memory_id = s.memory_id AND p.entry_id = s.entry_id AND p.version_id = s.version_id
        JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id AND o.entry_id = p.entry_id AND o.quote_hash = p.quote_hash
        CROSS JOIN LATERAL (
          SELECT convert_to(left(doc.content, greatest(p.byte_end, 0)), 'UTF8') AS bytes, ${documentHashSql("doc")} AS document_hash
            FROM documents doc WHERE doc.version_id = p.version_id ORDER BY doc.created_at DESC LIMIT 1
        ) d
-      WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = $2 AND p.entry_id = $3 AND p.version_id = $4
-        AND p.origin = 'source' AND p.state = 'live' AND p.span_method = 'window' AND p.document_hash = d.document_hash
+      WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.origin = 'source' AND p.state = $5
+        AND (p.state = 'live' OR p.reason IN ('closed', 'tombstoned'))
+        AND p.span_method = 'window' AND p.document_hash = d.document_hash
         AND o.quote <> '' AND CASE
           WHEN p.byte_start >= 0 AND p.byte_end > p.byte_start AND p.byte_end <= octet_length(d.bytes)
           THEN substring(d.bytes FROM p.byte_start + 1 FOR p.byte_end - p.byte_start) = convert_to(o.quote, 'UTF8')
           ELSE FALSE END`,
-    [tenant, memoryId, entryId, versionId],
+    [tenant, sources.map((s) => s.memoryId), sources.map((s) => s.entryId), sources.map((s) => s.versionId), state],
   )
-  return rows.map(({ quote, start_at }) => ({ entryId, versionId, quote, start: start_at, end: start_at + [...quote].length }))
+  return rows.map((hit) => ({
+    memoryId: hit.memory_id, entryId: hit.entry_id, versionId: hit.version_id,
+    quote: hit.quote, start: hit.start_at, end: hit.start_at + [...hit.quote].length,
+  }))
 }
 
 /**
@@ -277,7 +286,7 @@ export async function anchorFactProvenance(
   const windows = new Map<string, ProvenanceAnchor>()
   for (const anchor of anchors) {
     if (anchor.quote === "" || !(anchor.end > anchor.start) || anchor.start < 0) continue
-    const key = JSON.stringify([anchor.entryId, anchor.versionId, anchor.quote])
+    const key = JSON.stringify([anchor.entryId, anchor.versionId, anchor.quote, anchor.memoryId])
     if (!windows.has(key)) windows.set(key, anchor)
   }
   const listed = [...windows.values()]
@@ -297,8 +306,9 @@ export async function anchorFactProvenance(
         WHERE NOT (e.deleted AND e.deletion_mode IS NOT DISTINCT FROM 'purge')
        ON CONFLICT (id) DO NOTHING
      ), windows AS (
-       SELECT w.entry_id, w.version_id, ${QUOTE_HASH("w.quote")} AS quote_hash, w.quote, w.start_at, w.end_at
-         FROM unnest($3::text[], $4::text[], $5::text[], $6::int[], $7::int[]) AS w (entry_id, version_id, quote, start_at, end_at)
+       SELECT w.entry_id, w.version_id, ${QUOTE_HASH("w.quote")} AS quote_hash, w.quote, w.start_at, w.end_at, w.memory_id
+         FROM unnest($3::text[], $4::text[], $5::text[], $6::int[], $7::int[], $8::text[])
+           AS w (entry_id, version_id, quote, start_at, end_at, memory_id)
      ), located AS (
        SELECT p.memory_id, p.entry_id, p.quote_hash, d.content, d.document_hash,
               q.quote IS NOT NULL AS quoted,
@@ -319,6 +329,7 @@ export async function anchorFactProvenance(
          LEFT JOIN (SELECT DISTINCT tenant, entry_id, quote_hash, quote FROM quoted) q
            ON q.tenant = p.tenant AND q.entry_id = p.entry_id AND q.quote_hash = p.quote_hash
          LEFT JOIN windows w ON w.entry_id = p.entry_id AND w.version_id = p.version_id AND w.quote_hash = p.quote_hash
+           AND (w.memory_id IS NULL OR w.memory_id = p.memory_id)
         WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = ANY($2::text[]) AND p.origin = 'source'
           AND p.state <> 'retired'${options.onlyUnanchored === true ? `
           AND (p.observation_id IS NULL OR p.document_hash IS NULL)` : ""}
@@ -341,7 +352,7 @@ export async function anchorFactProvenance(
     [
       tenant, [...ids],
       listed.map((anchor) => anchor.entryId), listed.map((anchor) => anchor.versionId), listed.map((anchor) => anchor.quote),
-      listed.map((anchor) => anchor.start), listed.map((anchor) => anchor.end),
+      listed.map((anchor) => anchor.start), listed.map((anchor) => anchor.end), listed.map((anchor) => anchor.memoryId ?? null),
     ],
   )
 }
