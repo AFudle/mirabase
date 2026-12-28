@@ -1158,8 +1158,11 @@ export async function writeEntryDistillation(
   // is recorded as replaced by it (`editReplacements`), so the old value stays listable as superseded with a link to
   // the new one instead of vanishing.
   const edited = input.keepEditHistory === true && previous.rows[0] !== undefined && previous.rows[0].content_hash !== input.contentHash
+  // A file written through MCP needs review. Close the old, confirmed value even while the new one waits.
+  // The reader follows the edit link only to a confirmed successor. Pending facts never enter `retired`.
+  const editFacts = input.candidate === true ? kept : facts
   const replacements = edited
-    ? editReplacements(retired, facts.filter((fact) => fact.status !== "deleted" && !previousIds.includes(fact.id)), await editTexts(engine, previous.rows[0]?.version_id, input.versionId))
+    ? editReplacements(retired, editFacts.filter((fact) => fact.status !== "deleted" && !previousIds.includes(fact.id)), await editTexts(engine, previous.rows[0]?.version_id, input.versionId))
     : new Map<string, string>()
   const superseded = retired.filter((fact) => replacements.has(fact.id))
     .map((fact) => ({ ...fact, reviewState: `${SUPERSEDED_STATE_PREFIX}${EDIT_SUPERSEDE_SUFFIX}${replacements.get(fact.id) ?? ""}` }))

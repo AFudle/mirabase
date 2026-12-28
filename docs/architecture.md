@@ -50,6 +50,9 @@ from Friday to Monday and then back to Friday, the original Friday decision stay
 With memory evidence enabled, `replaced_by` on either earlier decision leads to the current one while the chain
 remains readable. A later file edit also preserves the original ID of a manually corrected fact. Undoing that
 correction lets a future extraction record the old wording again without replacing a newer decision in the file.
+If the new value needs review, the earlier confirmed value remains in history. The pending or rejected value
+does not appear as its replacement. Once confirmed, the new value names the old one in `supersedes` and the
+old one can point to the new one in `replaced_by`.
 
 ### A search or an answer
 

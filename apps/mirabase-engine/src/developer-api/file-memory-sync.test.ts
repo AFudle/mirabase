@@ -449,6 +449,53 @@ describe("replaced_by on a fact an edit of its file superseded", () => {
   const byId = async (o: Opened, id: string, query = ""): Promise<Replaced> =>
     await ok(o, "GET", `/v2/memories/${encodeURIComponent(id)}${query}`) as unknown as Replaced
 
+  test.each(["confirm", "reject"] as const)("MCP reschedule: a reviewed edit preserves the old decision (%s)", async (decision) => {
+    const o = await open(EVIDENCE)
+    const path = "/decisions/release.md"
+    const friday = "The release is on Friday."
+    const monday = "The release is on Monday."
+    const tuesday = "The release is on Tuesday."
+    const initial = await sync(o, path, friday)
+    const first = (await current(o, friday))?.id ?? ""
+    expect(await byId(o, first)).toMatchObject({ status: "confirmed", text: friday })
+
+    // Even with memory:confirm an MCP edit yields a candidate. Neither side can name it as a replacement yet.
+    const move = async (from: string, to: string, version: string, previous: string) => {
+      const response = await ok(o, "POST", "/mcp/full", {
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "mira.files.edit",
+          arguments: { space_id: TREE_SPACE, path, if_match: JSON.stringify(version), edits: [{ old_text: from, new_text: to }] } },
+      })
+      const result = response["result"] as { isError: boolean; content: { text: string }[] }
+      expect(result.isError, JSON.stringify(result)).toBe(false)
+      const saved = JSON.parse(result.content[0]?.text ?? "") as { version_id: string }
+      await processUntilIdle(o.fixture.engine)
+      const candidate = await current(o, to)
+      expect(candidate).toMatchObject({ status: "candidate", text: to })
+      expect(candidate?.supersedes).toBeUndefined()
+      const next = candidate?.id ?? ""
+      const old = await byId(o, previous)
+      expect(old).toMatchObject({ status: "superseded", text: from })
+      expect(old.replaced_by).toBeUndefined()
+      await ok(o, "POST", `/v2/memories/${encodeURIComponent(next)}/review`, { decision })
+      await processUntilIdle(o.fixture.engine)
+      return { version: saved.version_id, id: next }
+    }
+
+    const second = await move(friday, monday, initial.version, first)
+    if (decision === "reject") {
+      expect((await byId(o, first)).replaced_by).toBeUndefined()
+      expect((await byId(o, second.id)).supersedes).toBeUndefined()
+      expect(await current(o, monday)).toBeUndefined()
+      return
+    }
+    expect(await byId(o, second.id)).toMatchObject({ status: "confirmed", supersedes: first })
+    expect((await byId(o, first)).replaced_by).toMatchObject({ id: second.id, text: monday })
+    const third = await move(monday, tuesday, second.version, second.id)
+    expect(new Set([first, second.id, third.id]).size).toBe(3)
+    expect(await byId(o, first)).toMatchObject({ status: "superseded", text: friday, replaced_by: { id: third.id, text: tuesday } })
+    expect(await byId(o, third.id)).toMatchObject({ status: "confirmed", text: tuesday, supersedes: second.id })
+  }, 120_000)
+
   test("the old value names the new one in the list and by id; the new one names nothing", async () => {
     const o = await open(EVIDENCE)
     const { entry } = await sync(o, "/docs/plan.md", PLAN(300))

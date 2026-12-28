@@ -50,7 +50,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
 - File memories keep their earlier decisions after repeated edits. Reusing a memory ID could overwrite the first
-  decision (#646) or break undo after a manual correction and a file edit.
+  decision (#646) or break undo after a manual correction and a file edit. An edit through MCP preserves the
+  previous decision while its replacement awaits review.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so
