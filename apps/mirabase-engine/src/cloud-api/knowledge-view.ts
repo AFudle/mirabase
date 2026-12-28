@@ -338,9 +338,13 @@ async function readFactDetails(engine: Engine, auth: AuthContext, spaceId: strin
 const QUOTE_CHARS = 120
 
 /** An entry may supply several quotes. Use the first only when the fact has no evidence reference. */
-function quoteOf(sources: FactDetailRow["fact_sources"], entryId: string | null, hash: string | null): string | undefined {
+function sourceQuote(sources: FactDetailRow["fact_sources"], entryId: string | null, hash: string | null): string | undefined {
   return sources?.find((source) => source.rawEventId === entryId && typeof source.quote === "string" && source.quote !== ""
     && (hash === null || quoteHashOf(source.quote) === hash))?.quote
+}
+
+function quoteOf(row: Pick<FactDetailRow, "fact_sources" | "entry_id" | "ev_quote_hash">): string | undefined {
+  return sourceQuote(row.fact_sources, row.entry_id, row.ev_quote_hash)
 }
 
 function shortQuote(quote: string): string {
@@ -783,7 +787,7 @@ export async function withFactDetails(
   return groups.flatMap((group) => {
     const detail = details.get(group.id)
     if (detail === undefined) return []
-    const quote = quoteOf(detail.fact_sources, detail.entry_id, detail.ev_quote_hash)
+    const quote = quoteOf(detail)
     return [{
       id: knowledgeItemId({ type: "fact", memoryId: group.id }), type: "fact" as const, memory_id: group.id, text: detail.text, kind: detail.kind,
       status: detail.status, sources: { files: group.files, independent: group.independent },
@@ -976,7 +980,7 @@ function windowsOf(row: EvidenceRow, quote: string | undefined, window: number, 
 }
 
 function evidenceOf(row: EvidenceRow, window: number | undefined, directives: readonly Directive[]): KnowledgeEvidence | undefined {
-  const quote = quoteOf(row.sources, row.entry_id, row.quote_hash)
+  const quote = sourceQuote(row.sources, row.entry_id, row.quote_hash)
   const base = {
     evidence_id: evidenceId(row.entry_id, row.quote_hash), entry_id: row.entry_id, version_id: row.version_id,
     ...(quote === undefined ? {} : { quote }), stale: row.state === "stale",
