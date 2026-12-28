@@ -910,8 +910,8 @@ async function readEvidenceRows(
   const joins = input.locate
     ? `LEFT JOIN LATERAL (
          SELECT convert_to(left(d.content, p.byte_end + ${reach} + 1), 'UTF8') AS bytes FROM documents AS d
-          WHERE d.version_id = p.version_id AND p.state = 'live'
-            AND p.byte_start IS NOT NULL AND p.byte_end IS NOT NULL AND p.byte_end >= 0
+          WHERE d.version_id = p.version_id AND p.byte_start IS NOT NULL AND p.byte_end IS NOT NULL AND p.byte_end >= 0
+            AND p.state = 'live'
           ORDER BY d.created_at DESC LIMIT 1
        ) AS doc ON TRUE
        LEFT JOIN LATERAL (
