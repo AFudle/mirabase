@@ -28,3 +28,16 @@ export function replacedTextSql(entry: string): string {
        AND newer_version.index_state <> 'held'
        AND (served_capture.l0_path, served_capture.object_ref) IS DISTINCT FROM (newer_capture.l0_path, newer_capture.object_ref)))`
 }
+
+/**
+ * A published file can still be the current search result while an edit is indexing. Warn when the new file
+ * has different bytes. Held versions, reprocessing the same original and unknown hashes do not count.
+ * The aliases name the entry and the published version being cited.
+ */
+export function pendingFileEditSql(entry: string, version: string): string {
+  return `(${version}.id <> ${entry}.latest_version_id AND EXISTS (
+    SELECT 1 FROM versions pending
+     WHERE pending.id = ${entry}.latest_version_id AND pending.entry_id = ${entry}.id
+       AND pending.status IN ('accepted', 'processing', 'indexed') AND pending.index_state <> 'held'
+       AND pending.original_sha256 <> ${version}.original_sha256))`
+}

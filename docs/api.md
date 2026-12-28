@@ -87,6 +87,7 @@ When a context task names an absolute file path such as `/a/README.md`, only tha
 
 While an edit is indexing, a context pack can still cite the published file and a memory from it.
 When the two versions have different original file hashes, the older passage carries a `stale` flag.
+An entity card (`selected_by: "knowledge_entity"`) carries the same warning if its heading or any displayed claim cites that file.
 Read the latest file before relying on the quoted value. The warning does not apply to an `as_of` request
 or to a passage from the new version marked `freshness: "pending_index"`.
 

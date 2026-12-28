@@ -37,7 +37,13 @@ const ENTITY_ROUTE_P95_MS = process.env["MIRABASE_PERF_STRICT"] === "1" ? 150 : 
 
 type Json = Record<string, unknown>
 type Item = { readonly selected_by: string; readonly text: string; readonly title: string } & Readonly<Record<string, unknown>>
-type Pack = { readonly items: readonly Item[]; readonly route: { readonly rules_fired: readonly string[] }; readonly rendered?: { readonly text: string } }
+type Pack = {
+  readonly tokens_used: number
+  readonly budget_tokens: number
+  readonly items: readonly Item[]
+  readonly route: { readonly rules_fired: readonly string[] }
+  readonly rendered?: { readonly text: string }
+}
 
 type Opened = {
   readonly fixture: ApiKeyFixture
@@ -169,6 +175,33 @@ describe("entity route through POST /v2/retrieval/context", () => {
     const compact = await context(at, { task: TASK, render: "compact" })
     expect(compact.rendered?.text).toContain("[unverified]")
     expect(compact.rendered?.text).toContain("采购合同 (contract)")
+  }, 120_000)
+
+  test("a contract card warns about its old date while a changed file is indexing", async () => {
+    const at = await open(ON, { planner: false })
+    const path = "/contracts/cy-001.md"
+    const file = await write(at, path, PUBLIC)
+    await typed(at, file, TREE_SPACE, "2026-06-30", "张伟")
+    const read = () => context(at, { task: TASK, render: "compact", budget_tokens: 2500 })
+    const original = cardsOf(await read())[0]
+    expect(original).toMatchObject({ entry_id: file.entry, version_id: file.version })
+    expect(original).not.toHaveProperty("flags")
+
+    // Leave the new version queued. The old published claim still supports the card.
+    const response = await at.app.request(`/v2/spaces/${TREE_SPACE}/files?path=${encodeURIComponent(path)}`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+      body: PUBLIC.replace("2026-06-30", "2026-07-31"),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const pack = await read()
+    const card = cardsOf(pack)[0]
+    expect(card?.text).toContain("采购合同 到期日 2026-06-30")
+    expect(card).toMatchObject({ entry_id: file.entry, version_id: file.version, flags: [{ type: "stale" }] })
+    expect(pack.rendered?.text).toContain("采购合同 (contract) · stale")
+    const fresh = pack.items.find((item) => item["freshness"] === "pending_index")
+    expect(fresh?.text).toContain("2026-07-31")
+    expect(fresh).not.toHaveProperty("flags")
+    expect(pack.tokens_used).toBeLessThanOrEqual(pack.budget_tokens)
   }, 120_000)
 
   test("off: no planner flag, no cards, no rule; a typed id is not served", async () => {
