@@ -20,6 +20,7 @@ import { assertPathlessWrite } from "../paths/write-root.js"
 import { hashParts } from "../processing/lineage-hash.js"
 import { releaseSupersededBy } from "../ingest/stage-relate.js"
 import { ingestFacts } from "../memory/facts.js"
+import { candidateWindowAnchors } from "../memory/provenance.js"
 import { recordMemoryEvent, recordMemoryEvents } from "../change-feed/feed.js"
 import { directiveMode } from "../memory/capability-switches.js"
 import { applyUserDirectives, keepWithdrawnAtUserRequest, withdrawnAtUserRequest } from "../consolidation/directive-retirement.js"
@@ -373,7 +374,8 @@ async function reviewFact(
     if ((await withdrawnAtUserRequest(tx, auth.tenant_id, [factId])).has(factId)) throw memoryNotFound()
     const inTx = engineInTransaction(scoped, tx)
     if (decision === "confirm") {
-      await ingestFacts(inTx, [revivedFact(fact, "confirmed")])
+      const anchors = await candidateWindowAnchors(tx, auth.tenant_id, { memoryId: factId, entryId, versionId: entry.current_version_id })
+      await ingestFacts(inTx, [revivedFact(fact, "confirmed")], { anchors })
       // A confirmed "forget X" takes effect now, as it would have at distillation (`MIRABASE_MEMORY_DIRECTIVES=apply`).
       // Confirming an ordinary memory is the user's own decision and retires nothing.
       if (fact.kind === "directive" && directiveMode(engine.env) === "apply") {

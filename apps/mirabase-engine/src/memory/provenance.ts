@@ -215,6 +215,36 @@ function documentHashSql(d: string): string {
 }
 
 /**
+ * Confirming a candidate changes its review state without extracting it again. Reuse its exact window hits as
+ * anchors only on the same document. Matching the nonempty UTF-8 quote also proves the start is a character boundary.
+ */
+export async function candidateWindowAnchors(
+  db: Queryable,
+  tenant: string,
+  input: { readonly memoryId: string; readonly entryId: string; readonly versionId: string | null },
+): Promise<readonly ProvenanceAnchor[]> {
+  const { memoryId, entryId, versionId } = input
+  if (versionId === null) return []
+  const { rows } = await db.query<{ quote: string; start_at: number }>(
+    `SELECT o.quote, char_length(convert_from(substring(d.bytes FROM 1 FOR p.byte_start), 'UTF8')) AS start_at
+       FROM memory_provenance p
+       JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id AND o.entry_id = p.entry_id AND o.quote_hash = p.quote_hash
+       CROSS JOIN LATERAL (
+         SELECT convert_to(left(doc.content, greatest(p.byte_end, 0)), 'UTF8') AS bytes, ${documentHashSql("doc")} AS document_hash
+           FROM documents doc WHERE doc.version_id = p.version_id ORDER BY doc.created_at DESC LIMIT 1
+       ) d
+      WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = $2 AND p.entry_id = $3 AND p.version_id = $4
+        AND p.origin = 'source' AND p.state = 'live' AND p.span_method = 'window' AND p.document_hash = d.document_hash
+        AND o.quote <> '' AND CASE
+          WHEN p.byte_start >= 0 AND p.byte_end > p.byte_start AND p.byte_end <= octet_length(d.bytes)
+          THEN substring(d.bytes FROM p.byte_start + 1 FOR p.byte_end - p.byte_start) = convert_to(o.quote, 'UTF8')
+          ELSE FALSE END`,
+    [tenant, memoryId, entryId, versionId],
+  )
+  return rows.map(({ quote, start_at }) => ({ entryId, versionId, quote, start: start_at, end: start_at + [...quote].length }))
+}
+
+/**
  * A quote supports a memory wherever it occurs, but only a unique match identifies a passage. Return the one-based
  * position, 0 for absent or -1 for ambiguous. Start one character past the first hit to catch overlapping matches.
  * OFFSET 0 keeps PostgreSQL from repeating the search for each use of the position in the update.

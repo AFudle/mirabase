@@ -238,6 +238,46 @@ test("two extraction windows citing the same words cannot lend each other a sect
   expect(await mcpEvidence(at, decision)).not.toContain(archived)
 })
 
+test.each(["verified", "different hash", "split UTF-8", "missing end"] as const)("confirming a candidate checks its repeated quote (%s)", async (location) => {
+  const quote = "The release is on Monday 🗓."
+  const approved = "# Approved plan ✅\n\n"
+  const prefix = `# Archived plan 📝\n\n${quote}\n\n${"Background for the release team.\n".repeat(205)}\n${approved}`
+  const at = await open({
+    configured: true,
+    async extractFacts(prompt) {
+      const event = promptEvent(prompt)
+      const memoryFacts = event.text.includes(approved) ? [{
+        id: "release", kind: "decision", statement: quote, sources: [{ rawEventId: event.id, quote }],
+      }] : []
+      return { kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) }
+    },
+  })
+  const writer = await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] })
+  const { entry, version_id } = await fileClient(at.app, () => writer.token).write("/candidate.md", prefix + quote)
+  await processUntilIdle(at.fixture.engine)
+  const [candidate] = (await at.fixture.admin.query<{ memory_id: string; byte_start: number; span_method: string }>(
+    "SELECT memory_id, byte_start, span_method FROM memory_provenance WHERE entry_id = $1 AND memory_kind = 'fact'", [entry.id],
+  )).rows
+  if (candidate === undefined) throw new Error("missing candidate")
+  expect(candidate).toMatchObject({ byte_start: Buffer.byteLength(prefix), span_method: "window" })
+  if (location === "different hash") {
+    await at.fixture.admin.query("UPDATE memory_provenance SET document_hash = repeat('0', 64) WHERE entry_id = $1", [entry.id])
+  } else if (location === "split UTF-8") {
+    const start = Buffer.byteLength("# Archived plan ") + 1
+    await at.fixture.admin.query("UPDATE memory_provenance SET byte_start = $2, byte_end = $3 WHERE entry_id = $1",
+      [entry.id, start, start + Buffer.byteLength(quote)])
+  } else if (location === "missing end") {
+    await at.fixture.admin.query("UPDATE memory_provenance SET byte_start = 2147483647, byte_end = NULL WHERE entry_id = $1", [entry.id])
+  }
+  const route = `/v2/memories/${encodeURIComponent(candidate.memory_id)}/review`
+  await ok(await send(at, "POST", route, { decision: "confirm" }))
+  const evidence = await evidenceOf(at, quote)
+  expect(evidence).toMatchObject({ entry_id: entry.id, version_id, quote, stale: false })
+  if (location !== "verified") return expectUnlocated(evidence)
+  expect(evidence).toMatchObject({ char_start: [...prefix].length, char_end: [...(prefix + quote)].length })
+  expect(evidence.window_before.endsWith(approved)).toBe(true)
+}, 120_000)
+
 test("a repeated quote needs its extraction window to identify the right occurrence", async () => {
   const quote = "The release is on Monday 🗓."
   const archived = "# Archived plan 📝\n\n"

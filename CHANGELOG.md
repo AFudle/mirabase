@@ -60,6 +60,7 @@ Template for each release. Keep the headings in this order and leave out the emp
   the full sentence as a new memory, and a cut one saved earlier stays until you forget it.
 - Memory: when a quoted sentence occurs more than once and its position is ambiguous, knowledge evidence keeps the
   quote and version and omits the offsets and surrounding text. This avoids citing the wrong section on extraction or after an edit.
+  Confirming a candidate keeps its position when the same document still contains the quote at the verified location.
 - Integrations: the LangChain loaders (Python and JavaScript) and the LlamaIndex reader now put `snapshot` in the
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
