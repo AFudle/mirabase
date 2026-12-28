@@ -339,7 +339,9 @@ async function queryDurableChunks(
       ...(durableFilter.libraries === undefined ? {} : { spaceIds: durableFilter.libraries.ids }), mode: spaceMode,
     })} AS context_sources,
     CASE WHEN row_number() OVER (PARTITION BY d.id ORDER BY c.id) = 1
-      THEN (${staleGeneratedSourcesSql("v.id")} OR ${pendingEdit}) ELSE FALSE END AS context_stale_sources,
+      THEN ${staleGeneratedSourcesSql("v.id")} ELSE FALSE END AS context_stale_sources,
+    CASE WHEN row_number() OVER (PARTITION BY d.id ORDER BY c.id) = 1
+      THEN ${pendingEdit} ELSE FALSE END AS context_pending_edit,
     en.memory_kind AS context_memory_kind, en.memory_scope AS context_memory_scope,
     en.memory_pinned AS context_memory_pinned,
     (en.memory_scope = 'project' AND en.memory_kind = 'decision' AND en.created_at >= now() - interval '7 days') AS context_recent_decision,
@@ -463,7 +465,8 @@ async function queryDurableChunks(
       content: row.context_content, meta: row.context_meta,
       currentVersionId: row.context_current_version_id ?? null, supersededBy: row.context_superseded_by ?? null,
       canonicalUrl: row.context_canonical_url ?? null, folderIds: row.context_folder_ids ?? [], grantId: row.context_grant_id ?? null,
-      sources: row.context_sources ?? [], staleSources: row.context_stale_sources ?? false,
+      sources: row.context_sources ?? [], staleSources: row.context_stale_sources === true || row.context_pending_edit === true,
+      ...(row.context_pending_edit === true ? { pendingEdit: true } : {}),
       memoryKind: row.context_memory_kind ?? null, memoryScope: row.context_memory_scope ?? null,
       memoryPinned: row.context_memory_pinned ?? false, recentDecision: row.context_recent_decision ?? false,
       ...(row.context_note_of == null ? {} : { noteOf: { entry_id: row.context_note_of } }),
@@ -497,6 +500,7 @@ type AuthoritativeRow = Omit<AuthoritativeChunk, "locator" | "evidence" | "event
   readonly context_summary?: string | null
   readonly context_sources?: GeneratedSource[]
   readonly context_stale_sources?: boolean
+  readonly context_pending_edit?: boolean
   readonly context_memory_kind?: "preference" | "decision" | "progress" | null
   readonly context_memory_scope?: string | null
   readonly context_memory_pinned?: boolean

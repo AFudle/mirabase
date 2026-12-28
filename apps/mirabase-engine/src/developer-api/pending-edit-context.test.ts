@@ -40,11 +40,12 @@ test("context flags the published passage carrying the old date while a file edi
     expect(proposal.status).toBe(202)
     expect(await item("周五发布")).toEqual(old)
 
-    // Too big for the 64 KiB fresh buffer. The current version and its memory are still readable.
+    // Too big for the 64 KiB fresh buffer. The old passage stays readable with a warning.
     const moment = new Date().toISOString()
     await world.files.write(path, "周一发布。\n核对手册。\n" + "Nothing else here. ".repeat(5_000))
     const pending = await item("周五发布")
-    expect(pending).toMatchObject(carried)
+    expect(pending).toMatchObject({ entry_id: entry, version_id: old.version_id })
+    expect.soft(pending).not.toHaveProperty("memory")
     expect(pending).not.toHaveProperty("is_current_version")
     expect(pending.flags ?? []).toContainEqual({ type: "stale" })
     const reply = await ok<{ result: { isError: boolean; content: [{ text: string }] } }>(await send(world, "POST", "/mcp", {
@@ -54,7 +55,10 @@ test("context flags the published passage carrying the old date while a file edi
     }, world.agent.token))
     expect(reply.result.isError).toBe(false)
     expect(reply.result.content[0].text).toMatch(/launch\.md[^\n]*stale/u)
-    expect(await item("周五发布", moment)).toEqual(old)
+    expect.soft(reply.result.content[0].text).not.toContain("做过：周五发布")
+    const historical = await item("周五发布", moment)
+    expect(historical).toMatchObject(carried)
+    expect(historical).toEqual(old)
 
     // A small edit can itself be returned before publication. Only the older version deserves a warning.
     const next = await world.files.write(path, "周二发布。\n核对手册。")
@@ -70,11 +74,13 @@ test("context flags the published passage carrying the old date while a file edi
     expect(await item("周二发布")).toEqual(indexed)
     await processUntilIdle(fixture.engine)
     const reprocessed = await item("周二发布")
+    expect(reprocessed).toMatchObject({ memory: { text: "做过：周二发布" } })
     expect(reprocessed.version_id).not.toBe(indexed.version_id)
     expect(reprocessed.flags?.some((flag) => flag.type === "stale")).not.toBe(true)
     await world.files.write(path, "周三发布。\n" + "Nothing else here. ".repeat(5_000))
     const pendingAgain = await item("周二发布")
     expect(pendingAgain.version_id).toBe(reprocessed.version_id)
+    expect.soft(pendingAgain).not.toHaveProperty("memory")
     expect(pendingAgain.flags ?? []).toContainEqual({ type: "stale" })
   } finally {
     await fixture.close()

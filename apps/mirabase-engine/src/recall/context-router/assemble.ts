@@ -449,6 +449,8 @@ function partition(input: AssembleInput, heldTask: readonly MemoryContextSection
 }
 
 function factMemoryOf(input: AssembleInput, hit: ChunkHit): RoutedFactMemory | undefined {
+  // A consumer can use item.memory without ever reading the passage's stale flag.
+  if (hit.context?.pendingEdit === true) return undefined
   return input.factMemories?.get(hit.chunk_id)
 }
 
