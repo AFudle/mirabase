@@ -25,8 +25,6 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Added
 
-- Console: the Knowledge inspector now warns when every quote shown for a confirmed fact is stale. An empty list
-  no longer implies that the source file provided no quotes.
 - CLI: `mirabase pull --dry-run` lists the files that would be downloaded and prints the summary (or one JSON object
   with `--json`) without downloading content, creating directories, changing files or writing `.mirabase-pull.json`.
 - Go SDK: `Entries.Diff` and `Files.Diff` compare two versions of a file (`VersionDiff`).
@@ -64,6 +62,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   metadata of each document loaded with a snapshot, as they already did `branch`, so the files of a snapshot can be told
   from the current ones in an index. The LlamaIndex reader keeps it out of the text that is embedded or sent to a model.
 - Console: the command palette finds commands whether or not you type their accents, so `anadir` finds "Añadir memoria".
+- Console: the Knowledge inspector warns when every quote shown for a confirmed fact is stale. An empty list
+  no longer implies that the source file provided no quotes (#663).
 - CLI: `mirabase space`, `key`, `team` and `git` now name an unknown subcommand before the usage, as `mirabase branch`
   already did, and `git` does so before it asks for `--space`.
 - `@mirabase/migrate`: the `generic` source reads a `user_id`, `owner`, `session_id` or `conversation_id` that is a number.
