@@ -155,8 +155,9 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
  * A window can be the whole document. Earlier extractors labelled the first of two occurrences in
  * that window as located. In a document that fits one prompt, a repeated quote is ambiguous even
  * with that label. Bound this check by three UTF-8 bytes per UTF-16 unit and count supplementary
- * characters twice, as the window planner does. Without an extraction window, repeated quotes are
- * ambiguous at any length. Start one character past the first hit to include overlaps. Materialize
+ * characters twice, as the window planner does. After an edit a first match in another chunk cannot
+ * support this one. Even in its own chunk it is ambiguous if the quote repeats at any document length.
+ * Start one character past the first hit to include overlaps. Materialize
  * the repeats before joining back to the hits so a long file is scanned once per distinct quote.
  */
 export async function excludedAttachments(
@@ -169,7 +170,8 @@ export async function excludedAttachments(
        SELECT hit.chunk_id, hit.fact_id, c.document_id, o.quote,
               p.version_id = c.version_id AND p.document_hash = ${documentHashSql("d")} AS verified,
               p.span_method IS DISTINCT FROM 'window' AS unlocated,
-              (p.span_method = 'window' AND p.byte_start IS NOT NULL AND NOT (${provenanceChunkJoinSql("c", "p")})) IS TRUE AS elsewhere
+              (p.span_method IN ('window', 'first_match') AND p.byte_start IS NOT NULL
+               AND NOT (${provenanceChunkJoinSql("c", "p")})) IS TRUE AS elsewhere
          FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
          JOIN chunks c ON c.id = hit.chunk_id
          JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id

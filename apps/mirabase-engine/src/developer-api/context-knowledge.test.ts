@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "vitest"
 
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
-import { processUntilIdle } from "../ingest.js"
+import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { createApiKeyFixture, keyHeaders, type ApiKeyFixture, type SeededApiKey } from "./api-key-test-support.js"
-import { FILE_ENV } from "./file-test-support.js"
+import { FILE_ENV, fileClient } from "./file-test-support.js"
 import { TREE_SPACE } from "./tree-test-support.js"
 
 // Knowledge items in the context pack (`MIRABASE_CONTEXT_KNOWLEDGE`, `recall/context-router/knowledge-facts.ts`): with
@@ -183,6 +183,48 @@ describe("knowledge items in the context pack", () => {
       const { memories } = await ok<{ memories: Memory[] }>(await search({ output: "memories" }))
       expect.soft(memories.map((item) => item.text)).toEqual(memory === undefined ? [] : [memory])
     }
+  })
+
+  test("after an edit a second quote in the approved plan cannot support the archive", async () => {
+    const date = "The release is on Monday."
+    const signoff = "The board signed off."
+    const statement = "The approved release is on Monday."
+    const at = await open(ON, {
+      configured: true,
+      extractFacts: (prompt) => {
+        const event = promptEvent(prompt)
+        const memoryFacts = event.text.includes(signoff) ? [{
+          id: "release", kind: "decision", statement, polarity: "positive", modality: "stated", explicitness: "explicit",
+          sources: [date, signoff].map((quote) => ({ rawEventId: event.id, quote })),
+        }] : []
+        return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
+      },
+    })
+    const path = "/decisions/release.md"
+    const text = `# Archived plan 📝\n\n${date}\n\n` + "Background for the release team with neutral observations.\n".repeat(118)
+      + `\n# Approved plan ✅\n\n${date} ${signoff}`
+    const entry = await write(at, path, text)
+    const edit = await fileClient(at.app, () => at.admin.token).write(path, text + "\n\nVenue notes.")
+    // Publish without re-extracting. Only the sign-off has a unique location after the edit.
+    while (await processOneJob(at.fixture.engine, undefined, { classes: [0] })) { /* drain foreground work */ }
+    const proof = await at.fixture.admin.query(
+      `SELECT o.quote, p.span_method, p.byte_start FROM memory_provenance p
+         JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id
+        WHERE p.entry_id = $1 AND p.version_id = $2 AND p.state = 'live' AND p.memory_kind = 'fact'`, [entry, edit.version_id],
+    )
+    expect(proof.rows).toHaveLength(2)
+    expect(proof.rows).toContainEqual(expect.objectContaining({ quote: date }))
+    expect(proof.rows).toContainEqual({ quote: signoff, span_method: "first_match", byte_start: Buffer.byteLength(text.slice(0, text.indexOf(signoff))) })
+
+    const { items } = await pack(at, `When is the release according to ${path}?`, { budget_tokens: 8_000 })
+    const archive = items.find((item) => item.text.includes("Archived plan"))
+    expect(archive?.text).toContain(date)
+    expect(archive?.text).not.toContain(signoff)
+    expect.soft(archive?.memory).toBeUndefined()
+    expect.soft(items.find((item) => item.text.includes(signoff))?.memory?.text).toBe(statement)
+    const input = { query: "Archived plan", limit: 1, space_ids: [TREE_SPACE], output: "memories" }
+    const result = await ok<{ memories: Memory[] }>(await send(at, "POST", "/v2/retrieval/search", input))
+    expect(result.memories).toEqual([])
   })
 
   test("off, or without the knowledge map: the pack is the passage as before, and on costs fewer tokens", async () => {
