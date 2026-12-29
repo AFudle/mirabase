@@ -135,3 +135,23 @@ describe("quoted facts from the developer API suites", () => {
     expect(factGrounding(text, fact)).toMatchObject({ grounded: false, quoted: true, overlap: 0 })
   })
 })
+
+describe("a statement copied from a single quote", () => {
+  test.each([
+    ["The launch is on March 3", "The launch is on March 30."],
+    ["3 tickets remain", "13 tickets remain."],
+    ["费用为 120", "费用为 1200。"],
+  ])("a partial number cannot ground %s", (quote, source) => {
+    for (const suffix of ["", ".", "。"]) {
+      const input = fact(quote + suffix, quote)
+      expect(factGrounding(source, input)).toMatchObject({ grounded: false, quoted: false })
+      expect(factGrounding(source, input, true).grounded).toBe(false)
+      expect(factGrounding(source + "\n" + quote, input).grounded).toBe(true)
+    }
+  })
+
+  test("a shortened excerpt need not mean the statement copied a wrong number", () => {
+    const actual = "The launch is on March 30."
+    expect(factGrounding(actual, fact(actual, "The launch is on March 3")).grounded).toBe(true)
+  })
+})

@@ -1,5 +1,6 @@
 import type { DurableExtractionBatch } from "./consolidation-extraction.js"
 import type { MemoryFactInput } from "../memory-model/facts.js"
+import { quoteIndex } from "./quote-position.js"
 
 /**
  * Facts the source text does not support.
@@ -104,6 +105,7 @@ function contentWord(word: string): boolean {
 }
 
 type SourceIndex = {
+  readonly original: string
   readonly text: string
   readonly squeezed: string
   readonly stems: ReadonlySet<string>
@@ -149,6 +151,7 @@ function cjkShare(parts: Tokens): number {
 function sourceIndex(content: string): SourceIndex {
   const parts = tokens(content)
   return {
+    original: content,
     text: normalized(content),
     squeezed: squeeze(content),
     stems: new Set(parts.words.map(stem)),
@@ -173,12 +176,25 @@ function quoteStands(source: SourceIndex, quote: string): boolean {
 
 export type FactGrounding = {
   readonly grounded: boolean
-  /** Share of the statement's content words found in the source; undefined when the statement has none to compare. */
+  /** Share of the statement's content words found in the source, when word overlap was evaluated. */
   readonly overlap: number | undefined
   readonly quoted: boolean
 }
 
+/**
+ * When the extractor copies its only quote as the statement, word overlap cannot justify a different number.
+ * "March 3" can share every content word with "March 30". Only reject a literal hit with no complete occurrence.
+ */
+function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolean {
+  const quote = fact.sources?.length === 1 ? fact.sources[0]?.quote?.trim() : undefined
+  if (quote === undefined || !/^[0-9]|[0-9]$/u.test(quote)) return false
+  const statement = fact.statement.trim()
+  if (statement !== quote && statement.replace(/[.。]$/u, "") !== quote) return false
+  return source.original.includes(quote) && quoteIndex(source.original, quote, true) < 0
+}
+
 function judge(source: SourceIndex, fact: MemoryFactInput, translated = false): FactGrounding {
+  if (copiesPartialNumber(source, fact)) return { grounded: false, overlap: undefined, quoted: false }
   const quoted = (fact.sources ?? []).some((cited) => cited.quote !== undefined && quoteStands(source, cited.quote))
   const parts = tokens(fact.statement.replace(DATE, " "))
   const words = parts.words.filter(contentWord)
