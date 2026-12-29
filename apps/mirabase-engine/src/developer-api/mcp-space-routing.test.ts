@@ -158,7 +158,22 @@ test("both clients follow a later publication while the proposed date stays open
   })
   const pending = await call("/mcp/full", "mira.proposals", { action: "get", proposal_id: proposalId })
   expect(pending.isError).toBe(false)
-  expect(JSON.parse(pending.content[0]?.text ?? "")).toMatchObject({ id: proposalId, status: "open" })
+  const proposal = JSON.parse(pending.content[0]?.text ?? "") as Record<string, unknown>
+  expect(proposal).toMatchObject({ id: proposalId, status: "open", base_version_id: version_id })
+  const draft = identifier(proposal["proposed_version_id"])
+
+  // The default diff starts at Friday. A reviewer needs to see what accepting the draft would replace today.
+  const diff = async (against?: "latest") => {
+    const result = await call("/mcp/full", "mira.proposals", { action: "diff", proposal_id: proposalId, against })
+    expect(result.isError, result.content[0]?.text).toBe(false)
+    return JSON.parse(result.content[0]?.text ?? "") as Record<string, unknown>
+  }
+  expect(await diff()).toMatchObject({ from_version_id: version_id, to_version_id: draft })
+  const latest = await diff("latest")
+  expect(latest).toMatchObject({ from_version_id: current, to_version_id: draft })
+  expect(latest["unified_diff"]).toContain("-The release is on Tuesday.")
+  expect(latest["unified_diff"]).toContain("+The release is on Monday.")
+
   const rejected = await call("/mcp/full", "mira.proposals.review", { proposal_id: proposalId, decision: "reject" })
   expect(rejected.isError).toBe(false)
   await check(current, tuesday)
