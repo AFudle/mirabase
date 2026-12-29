@@ -211,6 +211,30 @@ describe("a statement copied from its quotes", () => {
     expect(factGrounding(source + "\n3 March is the launch\n.", fact(quote, quote)).grounded).toBe(true)
   })
 
+  test.each([
+    ["3 March is the launch", ".", "\n.NET"],
+    ["3 March: release 2", "\n.", ".5."],
+    ["3 March is the launch", ".", ".NET"],
+  ])("copying %s with or without a wrapped stop cannot turn a prefix into evidence (%s, %s)", (stem, stop, suffix) => {
+    const plain = stem + "."
+    const wrapped = stem + "\n."
+    const partial = "1" + stem + stop
+    const decoy = stem + suffix
+    for (const quotes of [[plain, wrapped], [wrapped, plain], [wrapped]]) {
+      const input = { ...fact(plain), sources: quotes.map((quote) => ({ rawEventId: "ent_1", quote })) }
+      for (const text of [partial + "\n" + decoy, decoy + "\n" + partial]) {
+        expect(factGrounding(text, input)).toMatchObject({ grounded: false, quoted: false })
+        expect(factGrounding(text + "\n" + plain, input).grounded).toBe(true)
+        expect(factGrounding(text + "\n" + wrapped, input).grounded).toBe(true)
+      }
+    }
+  })
+
+  test("without a partial number, a period need not end a sentence", () => {
+    const quote = "3 March is in the U.S."
+    expect(factGrounding(quote + "A.", fact(quote, quote)).grounded).toBe(true)
+  })
+
   test("repeating a truncated date cannot corroborate it", () => {
     const quote = "The launch is on March 3"
     const source = quote + "0.\nThe venue is Oslo."

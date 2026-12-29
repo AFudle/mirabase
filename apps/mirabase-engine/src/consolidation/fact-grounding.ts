@@ -202,21 +202,28 @@ const FINAL_STOP = / ?[.。]$/u
 /** No match is different from finding the quote only inside another number. */
 function partialMatch(text: string, quote: string): boolean | undefined {
   // Prefer the full quote. Stripping a real period could turn "launch." into a match for "launchpad".
-  const exact = text.includes(quote)
-  if (exact && quoteIndex(text, quote, true) >= 0) return false
   const bare = quote.replace(FINAL_STOP, "")
-  if (bare === quote) return exact ? true : undefined
+  if (bare === quote) return text.includes(quote) ? quoteIndex(text, quote, true) < 0 : undefined
   const stop = quote.slice(-1)
   const prefix = quote.slice(0, -1)
   const alternate = (prefix === bare ? bare + " " : bare) + stop
-  if (exact) {
-    // A partial match can hide a complete one with a wrapped stop. Neither ".NET" nor ".5" is a stop.
-    for (let at = quoteIndex(text, alternate, true); at >= 0; at = quoteIndex(text, alternate, true, at + 1)) {
-      if (stop === "。" || !/^[\p{L}\p{N}]/u.test(text.slice(at + alternate.length))) return false
+  // Both spellings need the same check. A second copy with a wrapped period must not turn
+  // ".NET" or ".5" into a sentence ending that outweighs a partial number elsewhere.
+  let matched = false
+  let partial = false
+  for (const form of [quote, alternate]) {
+    let hit = text.indexOf(form)
+    while (hit >= 0) {
+      matched = true
+      const whole = quoteIndex(text, form, true, hit)
+      if (whole !== hit) partial = true
+      if (whole < 0) break
+      if (stop === "。" || !/^[\p{L}\p{N}]/u.test(text.slice(whole + form.length))) return false
+      hit = text.indexOf(form, whole + 1)
     }
-    return true
   }
-  if (text.includes(alternate)) return quoteIndex(text, alternate, true) < 0
+  // A dot in a name alone says nothing about numeric boundaries.
+  if (matched) return partial
   // A space that was in the quote can still distinguish a word from its prefix.
   if (prefix !== bare && text.includes(prefix)) return quoteIndex(text, prefix, true) < 0
   return text.includes(bare) ? quoteIndex(text, bare, true) < 0 : undefined
@@ -230,9 +237,13 @@ function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolea
   const sources = fact.sources
   if (!sources?.length) return false
   let statement: string | undefined
+  const checked = sources.length > 1 ? new Set<string>() : undefined
   return sources.every(({ quote: raw }) => {
     if (raw === undefined) return false
     const quote = spaced(raw.trim())
+    // every() only reaches another copy if the earlier one was already found partial.
+    if (checked?.has(quote)) return true
+    checked?.add(quote)
     const bare = quote.replace(FINAL_STOP, "")
     if (!/^[0-9]|[0-9]$/u.test(bare)) return false
     const lower = quote.toLowerCase()
