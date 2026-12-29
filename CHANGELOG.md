@@ -57,8 +57,9 @@ Template for each release. Keep the headings in this order and leave out the emp
 ### Fixed
 
 - Search, context and answer could attach an approved decision to an archived copy of its source sentence.
-  A passage now loses the attachment if every live quote points to another chunk or occurs more than once
-  in a document that fits a single extraction prompt. The original passages remain available (#719).
+  The passage now loses the attachment when every live quote points to a different chunk or is ambiguous.
+  A repeated quote is ambiguous if the document fits one prompt or the quote has no extraction window.
+  The original passages remain available (#719).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each

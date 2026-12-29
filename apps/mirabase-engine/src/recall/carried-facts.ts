@@ -153,9 +153,11 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
  * if any live source can still support it here. A split quote belongs to the chunk where it begins.
  *
  * A window can be the whole document. Earlier extractors labelled the first of two occurrences in
- * that window as located. Withhold this attachment in a document that fits one prompt. Check for a
- * second hit starting one character later to include overlaps. Bound the scan by three UTF-8 bytes
- * per UTF-16 unit, then count supplementary characters twice, as the window planner does.
+ * that window as located. In a document that fits one prompt, a repeated quote is ambiguous even
+ * with that label. Bound this check by three UTF-8 bytes per UTF-16 unit and count supplementary
+ * characters twice, as the window planner does. Without an extraction window, repeated quotes are
+ * ambiguous at any length. Start one character past the first hit to include overlaps. Materialize
+ * the repeats before joining back to the hits so a long file is scanned once per distinct quote.
  */
 export async function excludedAttachments(
   engine: Engine, pairs: readonly { readonly chunkId: string; readonly factId: string }[],
@@ -163,22 +165,31 @@ export async function excludedAttachments(
   const excluded = new Map<string, Set<string>>()
   if (pairs.length === 0) return excluded
   const { rows } = await engine.db.query<CarriedRow>(
-    `SELECT hit.chunk_id, hit.fact_id
-       FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
-       JOIN chunks c ON c.id = hit.chunk_id
-       JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id
-       JOIN documents d ON d.id = c.document_id AND d.version_id = c.version_id
-       JOIN memory_provenance p ON p.tenant = e.tenant AND p.memory_kind = 'fact' AND p.memory_id = hit.fact_id
-        AND p.entry_id = e.id AND p.origin = 'source' AND p.state = 'live'
-       LEFT JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id AND o.entry_id = p.entry_id AND o.quote_hash = p.quote_hash
-      GROUP BY hit.chunk_id, hit.fact_id
-     HAVING bool_and((p.version_id = c.version_id AND p.document_hash = ${documentHashSql("d")} AND (
-       (p.span_method = 'window' AND p.byte_start IS NOT NULL AND NOT (${provenanceChunkJoinSql("c", "p")}))
-       OR CASE WHEN octet_length(d.content) <= 3 * $4::int AND o.quote <> ''
-               THEN strpos(substr(d.content, strpos(d.content, o.quote) + 1), o.quote) > 0
-                AND length(regexp_replace(d.content, '[\\U00010000-\\U0010FFFF]', 'xx', 'g')) <= $4
-               ELSE FALSE END
-     )) IS TRUE)`,
+    `WITH sources AS MATERIALIZED (
+       SELECT hit.chunk_id, hit.fact_id, c.document_id, o.quote,
+              p.version_id = c.version_id AND p.document_hash = ${documentHashSql("d")} AS verified,
+              p.span_method IS DISTINCT FROM 'window' AS unlocated,
+              (p.span_method = 'window' AND p.byte_start IS NOT NULL AND NOT (${provenanceChunkJoinSql("c", "p")})) IS TRUE AS elsewhere
+         FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
+         JOIN chunks c ON c.id = hit.chunk_id
+         JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id
+         JOIN documents d ON d.id = c.document_id AND d.version_id = c.version_id
+         JOIN memory_provenance p ON p.tenant = e.tenant AND p.memory_kind = 'fact' AND p.memory_id = hit.fact_id
+          AND p.entry_id = e.id AND p.origin = 'source' AND p.state = 'live'
+         LEFT JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id AND o.entry_id = p.entry_id AND o.quote_hash = p.quote_hash
+     ), repeated AS MATERIALIZED (
+       SELECT q.document_id, q.quote, q.unlocated
+         FROM (SELECT DISTINCT document_id, quote, unlocated FROM sources WHERE verified AND NOT elsewhere AND quote <> '') q
+         JOIN documents d ON d.id = q.document_id
+        WHERE CASE WHEN q.unlocated OR octet_length(d.content) <= 3 * $4::int
+                   THEN strpos(substr(d.content, strpos(d.content, q.quote) + 1), q.quote) > 0
+                    AND (q.unlocated OR length(regexp_replace(d.content, '[\\U00010000-\\U0010FFFF]', 'xx', 'g')) <= $4)
+                   ELSE FALSE END
+     )
+     SELECT s.chunk_id, s.fact_id
+       FROM sources s LEFT JOIN repeated r USING (document_id, quote, unlocated)
+      GROUP BY s.chunk_id, s.fact_id
+     HAVING bool_and((s.verified AND (s.elsewhere OR r.document_id IS NOT NULL)) IS TRUE)`,
     [engine.tenant, pairs.map((p) => p.chunkId), pairs.map((p) => p.factId), DISTILL_WINDOW_MAX_CHARS],
   )
   for (const { chunk_id, fact_id } of rows) {

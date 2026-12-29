@@ -117,8 +117,9 @@ describe("knowledge items in the context pack", () => {
   })
 
   test.each([
-    ["Monday", 118], ["Friday", 118], ["Monday", 46], ["Friday", 46], ["Monday", 48],
-  ] as const)("the approved decision stays off the %s archive (%i lines apart)", async (archived, lines) => {
+    ["Monday", 118, "window"], ["Friday", 118, "window"], ["Monday", 46, "window"], ["Friday", 46, "window"],
+    ["Monday", 48, "window"], ["Monday", 47, "unlocated"], ["Friday", 47, "unlocated"], ["Monday", 47, "first_match"],
+  ] as const)("the approved decision stays off the %s archive (%i lines apart, %s)", async (archived, lines, location) => {
     const quote = "The release is on Monday."
     const statement = "The approved release is on Monday."
     const at = await open(ON, {
@@ -132,23 +133,35 @@ describe("knowledge items in the context pack", () => {
         return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
       },
     })
-    // The long case spans prompts. Both shorter files fit a single prompt, even with over 6,000 UTF-8 bytes.
+    // Only the 118-line gap separates the quotes into different prompts. The appendix adds a later prompt.
     const line = lines === 48 ? "记录发布团队的背景资料，不涉及具体时间。".repeat(3) : "Background for the release team with neutral observations."
     const prefix = `# Archived plan 📝\n\nThe release is on ${archived}.\n\n` + (line + "\n").repeat(lines) + "\n# Approved plan ✅\n\n"
     if (lines === 48) {
       expect(Buffer.byteLength(prefix)).toBeGreaterThan(6_000)
       expect((prefix + quote).length).toBeLessThan(6_000)
     }
-    const entry = await write(at, "/decisions/release.md", prefix + quote)
-    const proof = await at.fixture.admin.query<{ byte_start: number; span_method: string }>(
-      "SELECT byte_start, span_method FROM memory_provenance WHERE entry_id = $1 AND memory_kind = 'fact'", [entry],
-    )
+    const appendix = location === "window" ? "" : "\n\n# Appendix\n\n" + "More details for the team are available in the printed handbook.\n".repeat(100)
+    const entry = await write(at, "/decisions/release.md", prefix + quote + appendix)
     const ambiguous = lines !== 118 && archived === "Monday"
-    if (!ambiguous) expect(proof.rows).toEqual([{ byte_start: Buffer.byteLength(prefix), span_method: "window" }])
+    if (location !== "window") {
+      // Simulate live evidence with no location or only the first match in the file after an edit.
+      const start = location === "unlocated" ? null : Buffer.byteLength(prefix.slice(0, prefix.indexOf(quote)))
+      const proof = await at.fixture.admin.query(
+        `UPDATE memory_provenance SET span_method = $2, byte_start = $3, byte_end = $4
+          WHERE entry_id = $1 AND memory_kind = 'fact' AND state = 'live' RETURNING document_hash`,
+        [entry, start === null ? null : location, start, start === null ? null : start + Buffer.byteLength(quote)],
+      )
+      expect(proof.rows).toEqual([{ document_hash: expect.any(String) }])
+    } else if (!ambiguous) {
+      const proof = await at.fixture.admin.query(
+        "SELECT byte_start, span_method FROM memory_provenance WHERE entry_id = $1 AND memory_kind = 'fact'", [entry],
+      )
+      expect(proof.rows).toEqual([{ byte_start: Buffer.byteLength(prefix), span_method: "window" }])
+    }
     const expected = ambiguous ? undefined : statement
     for (const task of ["When is the release according to /decisions/release.md?", "Archived plan approved plan"]) {
       // Allow enough tokens for both CJK passages so the assertion also checks the second copy.
-      const { items } = await pack(at, task, { space_ids: [TREE_SPACE], ...(lines === 48 ? { budget_tokens: 8_000 } : {}) })
+      const { items } = await pack(at, task, { space_ids: [TREE_SPACE], ...(lines === 48 || appendix !== "" ? { budget_tokens: 8_000 } : {}) })
       const archive = items.find((item) => item.text.includes("Archived plan"))
       expect.soft(archive?.text).toContain(`The release is on ${archived}.`)
       expect.soft(archive?.text).not.toContain("Approved plan")
