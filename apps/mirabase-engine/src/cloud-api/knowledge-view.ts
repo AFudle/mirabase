@@ -9,7 +9,7 @@ import { replacedTextSql } from "../db/replaced-text-sql.js"
 import type { Engine } from "../engine.js"
 import { EngineError } from "../engine-error.js"
 import { entryVisibility } from "../entries/entry-store.js"
-import { isPendingVersionStatus } from "../fresh-text/buffer.js"
+import { failedButServedSql, isPendingVersionStatus, PENDING_VERSION_STATUSES } from "../fresh-text/buffer.js"
 import {
   ATTENTION_KINDS, KNOWLEDGE_COUNT_CAP, SOURCE_KINDS, cappedCount, evidenceId, foldIndependentSources, hasFigure,
   independentCount, knowledgeItemId, sourceKindOf, statedDateOf, type AttentionKind, type FoldingSource, type SourceKind,
@@ -1089,22 +1089,31 @@ export async function readKnowledgeDocs(engine: Engine, auth: AuthContext, space
 
 /** Recheck passage sources after grouping. The document map can predate an edit or deletion. */
 export async function readFallbackVersions(
-  engine: Engine, auth: AuthContext, spaceId: string, entryIds: ReadonlySet<string>,
+  engine: Engine, auth: AuthContext, spaceId: string, fallbacks: ReadonlyMap<string, "fresh" | "indexed">,
 ): Promise<ReadonlyMap<string, string | null>> {
-  if (entryIds.size === 0) return new Map()
+  if (fallbacks.size === 0) return new Map()
   // A passage can be searchable without belonging on the knowledge map (for example a task record).
-  // Recheck visibility and publication for just the returned documents, without computing map metadata.
+  // mergeFreshHits keeps one source per entry. A buffered hit must still be served or have just
+  // become current. The old indexed passage cannot stand in for a pending edit.
   const params: unknown[] = []
   const scope = entryVisibility(params, auth)
-  const docs = await boundedQuery<{ id: string; current_version_id: string | null }>(engine, auth,
-    `SELECT e.id, e.current_version_id ${scope.from}
+  const fresh = [...fallbacks].filter(([, source]) => source === "fresh").map(([id]) => id)
+  const docs = await boundedQuery<{ id: string; version_id: string | null }>(engine, auth,
+    `SELECT e.id, CASE
+          WHEN e.latest_version_id = e.current_version_id THEN e.current_version_id
+          WHEN e.id = ANY($${params.push(fresh)}::text[]) THEN
+            CASE WHEN (v.status = ANY($${params.push([...PENDING_VERSION_STATUSES])}::text[]) OR ${failedButServedSql("v")})
+                   AND EXISTS (SELECT 1 FROM entry_fresh_text f WHERE f.tenant = e.tenant
+                               AND f.entry_id = e.id AND f.version_id = e.latest_version_id)
+                 THEN e.latest_version_id END
+          WHEN e.source_type <> 'file' OR ${publishedSearchVersionSql} THEN e.current_version_id
+        END AS version_id ${scope.from}
       WHERE ${scope.where.join(" AND ")} AND NOT e.deleted AND e.collection_id = $${params.push(spaceId)}
-        AND e.id = ANY($${params.push([...entryIds])}::text[]) AND e.memory_kind IS NULL
-        AND e.source_type = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])
-        AND (e.source_type <> 'file' OR ${publishedSearchVersionSql})`,
+        AND e.id = ANY($${params.push([...fallbacks.keys()])}::text[]) AND e.memory_kind IS NULL
+        AND e.source_type = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])`,
     params,
   )
-  return new Map(docs.map((doc) => [doc.id, doc.current_version_id]))
+  return new Map(docs.map((doc) => [doc.id, doc.version_id]))
 }
 
 /** A table item: the sheet of the current version of a document the caller can read. */

@@ -88,7 +88,7 @@ export async function knowledgeSemanticItems(
   const groups: FactGroup[] = []
   const order: ({ readonly fact: string } | { readonly item: SearchItem })[] = []
   const seen = new Set<string>()
-  const fallbacks = new Set<string>()
+  const fallbacks = new Map<string, "fresh" | "indexed">()
   const pushFact = (memory: SearchMemory): boolean => {
     const group = groupOf.get(memory.id)
     if (group === undefined) return false
@@ -110,9 +110,9 @@ export async function knowledgeSemanticItems(
     }
     if (carried || !input.types.includes("passage")) continue
     // A lexical hit can lose every link to its facts if an edit publishes during retrieval.
-    // Recheck indexed passages independently. Fresh replacements have their own check in runSearch.
-    if (includeFacts && hit.freshness === undefined && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) {
-      fallbacks.add(hit.entry_id)
+    // A buffered hit can itself be replaced between runSearch and this fallback.
+    if (includeFacts && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) {
+      fallbacks.set(hit.entry_id, hit.freshness === undefined ? "indexed" : "fresh")
     }
     const id = `passage:${hit.citation_id}`
     if (seen.has(id)) continue

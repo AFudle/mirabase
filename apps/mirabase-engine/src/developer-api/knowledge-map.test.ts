@@ -617,6 +617,53 @@ describe("agents", () => {
     expect(factByText(await search("April 8"), revised).memory_id).toBe(first.memory_id)
   })
 
+  test.each(["replace", "delete", "publish"] as const)("mixed search rechecks a fresh passage after retrieval (%s)", async (change) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const path = "/plan.md"
+    const url = `${SPACE}/files?path=${encodeURIComponent(path)}`
+    const lead = "The launch has been scheduled.\n"
+    const old = "The launch is on March 3"
+    const next = "The launch is on April 8"
+    const entry = await write(at, path, lead + old)
+    const search = async () => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "launch",
+    }))["data"] as FactItem[]
+    const edit = async (text: string) => ok<{ version_id: string }>(await at.app.request(url, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }), body: text,
+    }))
+    expect(factByText(await search(), old)).toMatchObject({ status: "confirmed" })
+    // v2 only adds a note. Its date is still the one v1 confirmed. Keep v2 in the fresh buffer.
+    const pending = await edit(lead + old + "\nNote added.")
+    const passage = expect.objectContaining({
+      type: "passage", entry_id: entry, version_id: pending.version_id, text: expect.stringContaining(old),
+    })
+    expect(await search()).toEqual([passage])
+    // Land a change after the buffer recheck in runSearch but before the mixed result is assembled.
+    const read = knowledge.readKnowledgeTables
+    let latest: string | undefined
+    const mapping = vi.spyOn(knowledge, "readKnowledgeTables").mockImplementationOnce(async (...args) => {
+      if (change === "replace") latest = (await edit(lead + next)).version_id
+      else if (change === "delete") expect((await send(at, "DELETE", url)).status).toBeLessThan(300)
+      else await processUntilIdle(at.fixture.engine)
+      return read(...args)
+    })
+    try {
+      const hits = await search()
+      expect(mapping).toHaveBeenCalledOnce()
+      if (change === "replace") {
+        expect(latest).toBeDefined()
+        expect(latest).not.toBe(pending.version_id)
+        expect(await search()).toEqual([expect.objectContaining({
+          type: "passage", entry_id: entry, version_id: latest, text: expect.stringContaining(next),
+        })])
+      }
+      if (change === "delete") expect(await search()).toEqual([])
+      expect(hits).toEqual(change === "publish" ? [passage] : [])
+    } finally {
+      mapping.mockRestore()
+    }
+  })
+
   test("mixed search keeps a current task passage outside the knowledge map", async () => {
     const at = await open(ON)
     const path = "/team/.mirabase/tasks/2026-12/task_0123456789abcdef09000417.md"
