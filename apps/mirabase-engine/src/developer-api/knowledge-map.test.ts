@@ -9,6 +9,7 @@ import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, requestStatementsOf } from "../testing/round-trips.js"
 import { resolveDeveloperApiConfig } from "./config.js"
+import * as statements from "../cloud-api/resources/search-memories.js"
 import * as knowledge from "../cloud-api/knowledge-view.js"
 import { mapRequestBudget } from "../cloud-api/mcp/developer-tools.js"
 import { LLMS_TXT_KNOWLEDGE } from "../cloud-api/resources/developer-llms-knowledge.js"
@@ -551,6 +552,35 @@ describe("agents", () => {
     const fresh = factByText(await search("April 8"), next)
     expect(fresh.memory_id).toBe(old.memory_id)
     expect(fresh.quote).toBe(next)
+  })
+
+  test.each([1, 2])("mixed search rechecks passages when all sources change between the two retrieval reads (%i sources)", async (count) => {
+    const paths = ["/plan.md", "/calendar.md"].slice(0, count)
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const date = "The launch is on March 3"
+    for (const path of paths) await write(at, path, `# ${path}\n\nThe launch has been scheduled.\n${date}`)
+    const search = async () => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "March 3",
+    }))["data"] as FactItem[]
+    expect(factByText(await search(), date)).toMatchObject({ status: "confirmed", sources: { files: paths.length } })
+    // The passages already carry the old fact. The separate memory list can be empty by the time it is read.
+    const read = statements.searchMemoriesOf
+    const second = vi.spyOn(statements, "searchMemoriesOf").mockImplementationOnce(async (input) => {
+      for (const path of paths) await ok(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(path)}`, {
+        method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+        body: "The launch is on April 8",
+      }))
+      const memories = await read(input)
+      expect(memories).toEqual([])
+      return memories
+    })
+    try {
+      const hits = await search()
+      expect(second).toHaveBeenCalledOnce()
+      expect(hits).toEqual([])
+    } finally {
+      second.mockRestore()
+    }
   })
 
   test.each([

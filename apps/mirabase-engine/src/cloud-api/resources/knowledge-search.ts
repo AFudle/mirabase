@@ -72,7 +72,8 @@ export async function knowledgeSemanticItems(
   noteRequestTrace(context, found.trace_id)
 
   const memories = found.memories ?? []
-  const wantFacts = input.types.includes("fact") && memories.length > 0
+  const includeFacts = input.types.includes("fact")
+  const wantFacts = includeFacts && memories.length > 0
   const hitEntries = [...new Set(found.data.map((hit) => hit.entry_id))]
   const [listed, tables] = await Promise.all([
     wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, {
@@ -110,7 +111,10 @@ export async function knowledgeSemanticItems(
       continue
     }
     if (carried || !input.types.includes("passage")) continue
-    if (wantFacts && memorySources.has(hit.entry_id) && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) fallbacks.add(hit.entry_id)
+    // A passage can carry a fact before an edit removes it from the separate memory list.
+    // Recheck the document even when the second read found no memories to group.
+    if (includeFacts && (hit.memory !== undefined || memorySources.has(hit.entry_id))
+      && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) fallbacks.add(hit.entry_id)
     const id = `passage:${hit.citation_id}`
     if (seen.has(id)) continue
     seen.add(id)
