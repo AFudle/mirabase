@@ -228,6 +228,47 @@ describe("file → memory sync matrix", () => {
     expect(await searchMemories(o, "Redis cache TTL")).not.toContain("The Redis cache TTL is 300 seconds.")
   }, 120_000)
 
+  test("edit and restore before the next distillation: skip matches inside longer numbers", async () => {
+    const o = await open()
+    const path = "/docs/plan.md"
+    const launch = "The launch is on March 3"
+    const tickets = "3 tickets are available"
+    const review = "a #3 review is on March 3"
+    const fee = "The fee is 120"
+    const { entry } = await sync(o, path, [launch, tickets, review, fee].join("\n"))
+    const calls = prompts.length
+
+    const beforeReview = `# 📅 计划 #<!2#>! #a! #b!\n\n${launch}0.\n1${tickets}.\n${review}1. # #3 review is on March 3. `
+    const beforeFee = `${beforeReview}${review}.\n`
+    const { version } = await write(o, path, `${beforeFee}${fee}.\n`)
+
+    const checkEvidence = async () => {
+      while (await processOneJob(o.fixture.engine, undefined, { classes: [0] })) { /* publish without distilling */ }
+      expect(prompts).toHaveLength(calls)
+
+      const { rows } = await o.fixture.admin.query(
+        `SELECT o.quote, p.state, p.byte_start, p.byte_end, p.span_method
+           FROM memory_provenance p JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id
+          WHERE p.entry_id = $1 AND p.version_id = $2`, [entry, version],
+      )
+      for (const quote of [launch, tickets]) {
+        expect(rows).toContainEqual({ quote, state: "stale", byte_start: null, byte_end: null, span_method: null })
+      }
+      // Skip March 31 and anchor at the complete March 3.
+      for (const [quote, prefix] of [[review, beforeReview], [fee, beforeFee]] as const) {
+        const start = Buffer.byteLength(prefix)
+        expect(rows).toContainEqual({ quote, state: "live", byte_start: start, byte_end: start + Buffer.byteLength(quote), span_method: "first_match" })
+      }
+    }
+    await checkEvidence()
+    // Restore writes the suspended facts again. It must keep both the stale rows and the later complete match.
+    await ok(o, "DELETE", filePath(path))
+    await processUntilIdle(o.fixture.engine)
+    expect(await texts(o, entry)).toEqual([])
+    await ok(o, "POST", `/v2/entries/${entry}/restore`)
+    await checkEvidence()
+  }, 120_000)
+
   test("edit, fact moved within the file: same memory, re-anchored to the new version, no duplicate", async () => {
     const o = await open()
     const { entry } = await sync(o, "/docs/plan.md", PLAN(300))
