@@ -99,13 +99,32 @@ function collapse(text: string): Collapsed {
   return { text: out, offsets }
 }
 
+/** Match the same ASCII digit boundaries as sourceQuotePositionSql when comparing versions. */
+function quoteIndex(text: string, quote: string, wholeNumbers: boolean): number {
+  let at = text.indexOf(quote)
+  if (!wholeNumbers || at < 0) return at
+  const digit = (code: number) => code >= 48 && code <= 57
+  const left = digit(quote.charCodeAt(0))
+  const right = digit(quote.charCodeAt(quote.length - 1))
+  while (at >= 0) {
+    const insideLeft = left && digit(text.charCodeAt(at - 1))
+    const insideRight = right && digit(text.charCodeAt(at + quote.length))
+    if (!insideLeft && !insideRight) return at
+    // If the quote starts with a digit, no later start in this same run can be valid.
+    at++
+    while (left && digit(text.charCodeAt(at))) at++
+    at = text.indexOf(quote, at)
+  }
+  return -1
+}
+
 /** Where a quote stands in a text: [start, end) in UTF-16 units, or undefined. Whitespace differences are tolerated. */
-function locate(text: string, collapsed: Collapsed, quote: string): readonly [number, number] | undefined {
-  const exact = text.indexOf(quote)
+function locate(text: string, collapsed: Collapsed, quote: string, wholeNumbers = true): readonly [number, number] | undefined {
+  const exact = quoteIndex(text, quote, wholeNumbers)
   if (exact >= 0) return [exact, exact + quote.length]
   const needle = collapse(quote).text
   if (needle === "") return undefined
-  const at = collapsed.text.indexOf(needle)
+  const at = quoteIndex(collapsed.text, needle, wholeNumbers)
   if (at < 0) return undefined
   const start = collapsed.offsets[at] ?? 0
   const end = (collapsed.offsets[at + needle.length - 1] ?? start) + 1
@@ -195,7 +214,8 @@ function place(fact: EditFact, text: string, collapsed: Collapsed, starts: reado
   const hunks = new Set<number>()
   let located = quotes.length > 0
   for (const quote of quotes) {
-    const span = locate(text, collapsed, quote)
+    // A truncated excerpt still locates its own line. Do not send it to the unplaced-statement fallback.
+    const span = locate(text, collapsed, quote) ?? locate(text, collapsed, quote, false)
     if (span === undefined) {
       located = false
       continue
@@ -208,8 +228,11 @@ function place(fact: EditFact, text: string, collapsed: Collapsed, starts: reado
   return { hunks, located }
 }
 
-function containsQuote(text: string, collapsed: Collapsed, quote: string): boolean {
-  return locate(text, collapsed, quote) !== undefined
+/** Compare collapsed text in both directions. A quote truncated in its own version is not proof of a value change. */
+function containsQuote(target: Collapsed, quote: string, origin: Collapsed): boolean {
+  const needle = collapse(quote).text
+  if (quoteIndex(target.text, needle, true) >= 0) return true
+  return target.text.includes(needle) && quoteIndex(origin.text, needle, true) < 0
 }
 
 type Candidate = { readonly oldId: string; readonly newId: string; readonly score: number }
@@ -246,11 +269,11 @@ export function pairEditReplacements(
     // Step 2: a retired fact whose quotes all still stand, or a new fact that only quotes the old text, is a rewording.
     olds = retired.filter((fact) => {
       const quotes = quotesOf(fact)
-      return quotes.length === 0 || quotes.some((quote) => !containsQuote(texts.after, after, quote))
+      return quotes.length === 0 || quotes.some((quote) => !containsQuote(after, quote, before))
     })
     news = added.filter((fact) => {
       const quotes = quotesOf(fact)
-      return quotes.length === 0 || quotes.some((quote) => !containsQuote(texts.before, before, quote))
+      return quotes.length === 0 || quotes.some((quote) => !containsQuote(before, quote, after))
     })
     const oldPlaces = new Map(olds.map((fact) => [fact.id, place(fact, texts.before, before, beforeStarts, hunks.before)]))
     const newPlaces = new Map(news.map((fact) => [fact.id, place(fact, texts.after, after, afterStarts, hunks.after)]))
@@ -288,12 +311,12 @@ export function pairEditReplacements(
 const RESTATEMENT_OVERLAP = 0.5
 
 /** The ranges every quote of a fact covers in a text, or undefined when a quote is missing or not found. */
-function spansIn(fact: EditFact, text: string, collapsed: Collapsed): readonly (readonly [number, number])[] | undefined {
+function spansIn(fact: EditFact, text: string, collapsed: Collapsed, wholeNumbers: boolean): readonly (readonly [number, number])[] | undefined {
   const quotes = quotesOf(fact)
   if (quotes.length === 0) return undefined
   const spans: (readonly [number, number])[] = []
   for (const quote of quotes) {
-    const span = locate(text, collapsed, quote)
+    const span = locate(text, collapsed, quote, wholeNumbers)
     if (span === undefined) return undefined
     spans.push(span)
   }
@@ -321,9 +344,9 @@ function covered(spans: readonly (readonly [number, number])[]): ReadonlySet<num
  *
  * With `before` (the text the previous facts were distilled from), a new fact with a quote that is not in that text is
  * left out: it quotes words the edit wrote. A previous quote can still be found inside a sentence that was extended
- * ("the TTL is 120" inside "the TTL is 1200 seconds", "finding 1-a" inside "finding 1-a revised"), and the new fact is
- * then a new value, not a rewording. Paired as a restatement it would overwrite the old statement under the old id,
- * and the old value would leave no superseded record (`pairEditReplacements` pairs it instead). The test is on the
+ * ("finding 1-a" inside "finding 1-a revised"), and the new fact is then a new value, not a rewording.
+ * Extending a digit run also changes the value. Reusing the id for the new statement would erase the previous
+ * value from history. Instead, `pairEditReplacements` links the superseded value to its successor. The test is on the
  * quote, not on its line: a sentence that did not change keeps its memory when another sentence of the same
  * paragraph was edited, when the paragraph was wrapped again, and when the line moved.
  *
@@ -337,17 +360,17 @@ export function pairUnchangedRestatements(
   before?: string,
 ): ReadonlyMap<string, string> {
   const collapsed = collapse(text)
-  const previousText = before === undefined || before === text ? undefined : { text: before, collapsed: collapse(before) }
+  const previousText = before === undefined || before === text ? undefined : collapse(before)
   const quotesNewWords = (fact: EditFact): boolean =>
-    previousText !== undefined && quotesOf(fact).some((quote) => !containsQuote(previousText.text, previousText.collapsed, quote))
+    previousText !== undefined && quotesOf(fact).some((quote) => !containsQuote(previousText, quote, collapsed))
   const olds = previous.flatMap((fact) => {
-    const spans = spansIn(fact, text, collapsed)
+    const spans = spansIn(fact, text, collapsed, previousText !== undefined)
     return spans === undefined ? [] : [{ fact, spans, chars: covered(spans) }]
   })
   if (olds.length === 0) return new Map()
   const candidates: { readonly oldId: string; readonly newId: string; readonly overlap: number; readonly alike: number }[] = []
   for (const next of fresh) {
-    const spans = spansIn(next, text, collapsed)
+    const spans = spansIn(next, text, collapsed, previousText !== undefined)
     if (spans === undefined || quotesNewWords(next)) continue
     const chars = covered(spans)
     for (const old of olds) {

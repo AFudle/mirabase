@@ -228,6 +228,20 @@ describe("file → memory sync matrix", () => {
     expect(await searchMemories(o, "Redis cache TTL")).not.toContain("The Redis cache TTL is 300 seconds.")
   }, 120_000)
 
+  test("edit, extended number: the original date stays in history with a link to the new date", async () => {
+    const o = await open()
+    const path = "/docs/plan.md"
+    const plan = (day: string) => `# Release plan\n\nThe launch is on March ${day}\nThe launch venue is Oslo.`
+    await sync(o, path, plan("3"))
+    const old = (await memories(o)).find((memory) => memory.text === "The launch is on March 3.")
+    expect(old).toBeDefined()
+    await sync(o, path, plan("30"))
+    const current = (await memories(o)).find((memory) => memory.text === "The launch is on March 30.")
+    expect(current?.supersedes).toBe(old?.id)
+    expect(current?.id).not.toBe(old?.id)
+    expect(await memories(o, "&status=superseded")).toContainEqual(expect.objectContaining({ id: old?.id, text: old?.text }))
+  }, 120_000)
+
   test("edit and restore before the next distillation: skip matches inside longer numbers", async () => {
     const o = await open()
     const path = "/docs/plan.md"
