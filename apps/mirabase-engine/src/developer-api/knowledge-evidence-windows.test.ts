@@ -130,6 +130,54 @@ async function forgetSalary(at: Opened): Promise<void> {
   await processUntilIdle(at.fixture.engine)
 }
 
+test.each(["verified", "different hash", "legacy first match"] as const)("an identical copy reuses the cited occurrence without extracting again (%s)", async (location) => {
+  const quote = "The release is on Monday 🗓."
+  const approved = "# Approved plan ✅\n\n"
+  const prefix = `# Archived plan 📝\n\n${quote}\n\n${"Background for the release team.\n".repeat(205)}\n${approved}`
+  let calls = 0
+  const at = await open({
+    configured: true,
+    async extractFacts(prompt) {
+      calls += 1
+      const event = promptEvent(prompt)
+      const memoryFacts = event.text.includes(approved) ? [{
+        id: "release", kind: "decision", statement: quote, sources: [{ rawEventId: event.id, quote }],
+      }] : []
+      return { kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) }
+    },
+  })
+  const original = await write(at, "/private/original.md", prefix + quote)
+  const before = await evidenceOf(at, quote)
+  const range = { quote, char_start: [...prefix].length, char_end: [...(prefix + quote)].length }
+  expect(before).toMatchObject({ entry_id: original, ...range })
+  const initialCalls = calls
+  expect(initialCalls).toBeGreaterThan(1)
+  if (location === "different hash") {
+    await at.fixture.admin.query("UPDATE memory_provenance SET document_hash = repeat('0', 64) WHERE entry_id = $1", [original])
+  } else if (location === "legacy first match") {
+    const start = Buffer.byteLength("# Archived plan 📝\n\n")
+    await at.fixture.admin.query("UPDATE memory_provenance SET span_method = 'first_match', byte_start = $2, byte_end = $3 WHERE entry_id = $1",
+      [original, start, start + Buffer.byteLength(quote)])
+  }
+  const copy = await write(at, "/team/copy.md", prefix + quote)
+  expect(calls).toBe(initialCalls)
+  expect(copy).not.toBe(original)
+  await ok(await send(at, "PUT", `${SPACE}/members/principal-carol`, { role: "viewer", read_root: "/team" }))
+  const reader = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-carol", capabilities: ["knowledge:read"] }) }
+  const [item] = await facts(reader)
+  if (item === undefined) throw new Error("missing plan")
+  const detail = await ok<{ evidence: Evidence[] }>(await send(reader, "GET", `/v2/knowledge/items/${encodeURIComponent(item.id)}?view=evidence`))
+  expect(detail.evidence).toHaveLength(1)
+  expect(JSON.stringify(detail)).not.toContain(original)
+  const [row] = detail.evidence
+  if (!row) throw new Error("missing copy")
+  expect(row).toMatchObject({ entry_id: copy, quote, stale: false })
+  expect(row.version_id).not.toBe(before.version_id)
+  if (location !== "verified") return expectUnlocated(row)
+  expect(row).toMatchObject(range)
+  expect(row.window_before.endsWith(approved)).toBe(true)
+}, 120_000)
+
 describe("forget requests mask evidence windows", () => {
   test("the sentence a user asked to forget is not handed back next to a fact that survived; undoing the request brings it back", async () => {
     const at = await open()
@@ -253,6 +301,15 @@ test("two extraction windows citing the same words cannot lend each other a sect
   await syncFactProvenance(at.fixture.admin, TREE_TENANT, [decisionId, historyId], [anchor])
   expect(await evidenceOf(at, decision)).toMatchObject({ char_start: anchor.start, char_end: anchor.end })
   expectUnlocated(await evidenceOf(at, history))
+
+  const copy = await write(at, "/copy.md", prefix + quote)
+  for (const text of [decision, history]) {
+    const detail = JSON.parse(await mcpEvidence(at, text)) as { evidence: Evidence[] }
+    const row = detail.evidence.find((hit) => hit.entry_id === copy)
+    if (!row) throw new Error("missing copy")
+    if (text === decision) expect(row).toMatchObject({ char_start: anchor.start, char_end: anchor.end })
+    else expectUnlocated(row)
+  }
 })
 
 test.each(["verified", "different hash", "split UTF-8", "missing end"] as const)("confirming a candidate checks its repeated quote (%s)", async (location) => {

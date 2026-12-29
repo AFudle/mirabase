@@ -9,7 +9,7 @@ import { ingestFacts } from "../memory/facts.js"
 import { entriesReadableBy } from "../memory/directive-reach.js"
 import {
   clearSuspendedStatus, confirmProvenance, recordMemoryRelations, readEntryMemorySupport, reanchorEntryProvenance, retireProvenance, trashEntryProvenance,
-  FORGOTTEN_RELATION, forgottenByOf, withdrawnAtUserRequestSql, type ForgottenBy, type ProvenanceAnchor,
+  FORGOTTEN_RELATION, forgottenByOf, reviewWindowAnchors, withdrawnAtUserRequestSql, type ForgottenBy, type ProvenanceAnchor,
 } from "../memory/provenance.js"
 import type { SpaceExtractionSettings } from "../memory-model/extraction-settings.js"
 import { CANDIDATE_REVIEW_STATE, distilledFactId, entryIdOfDistilledFact } from "../memory-model/distilled-facts.js"
@@ -1206,6 +1206,9 @@ export async function writeEntryDistillation(
   return { facts: facts.length, relations: savedRelations }
 }
 
+/** An extraction window, optionally restricted to a copied fact, before the write supplies its entry and version. */
+export type DistillationAnchor = Omit<ProvenanceAnchor, "entryId" | "versionId">
+
 /**
  * The distillation of another file with the same bytes, restated for this entry: "same sentence counts once". A copy
  * (`tree-copy.ts`) or a second upload of the same file would otherwise ask the model again, and a real model rewords,
@@ -1225,9 +1228,13 @@ export async function reusableDistillation(
   engine: Engine,
   entryId: string,
   contentHash: string,
-): Promise<{ readonly donorEntryId: string; readonly batch: DurableExtractionBatch } | undefined> {
-  const donor = (await engine.db.query<{ readonly entry_id: string; readonly fact_ids: readonly string[] }>(
-    `SELECT d.entry_id, d.fact_ids
+): Promise<{
+  readonly donorEntryId: string
+  readonly batch: DurableExtractionBatch
+  readonly anchors: readonly DistillationAnchor[]
+} | undefined> {
+  const donor = (await engine.db.query<{ readonly entry_id: string; readonly version_id: string; readonly fact_ids: readonly string[] }>(
+    `SELECT d.entry_id, d.version_id, d.fact_ids
        FROM entries me
        JOIN entry_distillations d ON d.tenant = me.tenant AND d.entry_id <> me.id AND d.content_hash = $3 AND d.resumed_at IS NULL
        JOIN entries e ON e.tenant = d.tenant AND e.id = d.entry_id AND e.current_version_id = d.version_id
@@ -1277,5 +1284,13 @@ export async function reusableDistillation(
       })),
     }]
   })
-  return facts.length === 0 ? undefined : { donorEntryId: donor.entry_id, batch: { facts, relations: [] } }
+  if (facts.length === 0) return undefined
+  // Identical text preserves a verified occurrence, even when both the archive and the plan contain it.
+  // Rebind only the corresponding fact. The caller supplies the copy's own entry and version.
+  const windows = await reviewWindowAnchors(engine.db, engine.tenant, donor.fact_ids.map((memoryId) => ({
+    memoryId, entryId: donor.entry_id, versionId: donor.version_id,
+  })), "live")
+  const anchors = windows.flatMap(({ memoryId, quote, start, end }) => memoryId?.startsWith(prefix)
+    ? [{ memoryId: distilledFactId(entryId, memoryId.slice(prefix.length)), quote, start, end }] : [])
+  return { donorEntryId: donor.entry_id, batch: { facts, relations: [] }, anchors }
 }
