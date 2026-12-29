@@ -230,6 +230,25 @@ describe("a statement copied from its quotes", () => {
     }
   })
 
+  test.each([
+    ["3 March: migrate to ASP", "13 March: migrate to ASP", ".NET."],
+    ["3 March: release 2", "3 March: release 20.", ".5."],
+    ["The build number is 2", "The build number is 20", "\n.5."],
+    ["3 March is the launch", "13 March is the launch today.", "pad test."],
+  ])("when the source omits the stop, a prefix cannot corroborate %s", (stem, partial, suffix) => {
+    const statement = stem + "."
+    const decoy = stem + suffix
+    for (const quotes of [[statement], [stem + "\n.", statement], [statement, stem]]) {
+      const input = { ...fact(statement), sources: quotes.map((quote) => ({ rawEventId: "ent_1", quote })) }
+      for (const text of [partial + "\n" + decoy, decoy + "\n" + partial]) {
+        expect(factGrounding(text, input)).toMatchObject({ grounded: false, quoted: false })
+        expect(factGrounding(text, input, true).grounded).toBe(false)
+        expect(factGrounding(text + "\n" + stem, input).grounded).toBe(true)
+        expect(factGrounding(text + "\n" + statement, input).grounded).toBe(true)
+      }
+    }
+  })
+
   test("without a partial number, a period need not end a sentence", () => {
     const quote = "3 March is in the U.S."
     expect(factGrounding(quote + "A.", fact(quote, quote)).grounded).toBe(true)

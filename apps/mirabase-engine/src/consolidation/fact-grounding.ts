@@ -201,32 +201,40 @@ const FINAL_STOP = / ?[.。]$/u
 
 /** No match is different from finding the quote only inside another number. */
 function partialMatch(text: string, quote: string): boolean | undefined {
-  // Prefer the full quote. Stripping a real period could turn "launch." into a match for "launchpad".
   const bare = quote.replace(FINAL_STOP, "")
-  if (bare === quote) return text.includes(quote) ? quoteIndex(text, quote, true) < 0 : undefined
-  const stop = quote.slice(-1)
-  const prefix = quote.slice(0, -1)
-  const alternate = (prefix === bare ? bare + " " : bare) + stop
-  // Both spellings need the same check. A second copy with a wrapped period must not turn
-  // ".NET" or ".5" into a sentence ending that outweighs a partial number elsewhere.
-  let matched = false
+  if (bare !== quote) {
+    // Prefer the full quote, with or without a line break before the stop.
+    const stop = quote.slice(-1)
+    const full = partialForms(text, [bare + stop, bare + " " + stop], true)
+    if (full !== undefined) return full
+    // A space copied before the stop still gives a boundary. End of input also qualifies.
+    const prefix = quote.slice(0, -1)
+    if (prefix !== bare && !text.endsWith(bare)) {
+      const spaced = partialForms(text, [prefix], false)
+      if (spaced !== undefined) return spaced
+    }
+  }
+  // The source can say "release 20" without the copied stop. Check the number again.
+  return partialForms(text, [bare], false)
+}
+
+function partialForms(text: string, forms: readonly string[], stopped: boolean): boolean | undefined {
   let partial = false
-  for (const form of [quote, alternate]) {
+  for (const form of forms) {
+    const endsInLetter = !stopped && /[a-z]$/iu.test(form)
     let hit = text.indexOf(form)
     while (hit >= 0) {
-      matched = true
       const whole = quoteIndex(text, form, true, hit)
       if (whole !== hit) partial = true
       if (whole < 0) break
-      if (stop === "。" || !/^[\p{L}\p{N}]/u.test(text.slice(whole + form.length))) return false
+      // A prefix of ASP.NET, 2.5 or launchpad cannot outweigh a partial date elsewhere.
+      const end = whole + form.length
+      const embeddedDot = /^ ?\.[\p{L}\p{N}]/u.test(text.slice(stopped ? end - 1 : end))
+      if (!embeddedDot && !(endsInLetter && /[a-z]/iu.test(text.charAt(end)))) return false
       hit = text.indexOf(form, whole + 1)
     }
   }
-  // A dot in a name alone says nothing about numeric boundaries.
-  if (matched) return partial
-  // A space that was in the quote can still distinguish a word from its prefix.
-  if (prefix !== bare && text.includes(prefix)) return quoteIndex(text, prefix, true) < 0
-  return text.includes(bare) ? quoteIndex(text, bare, true) < 0 : undefined
+  return partial || undefined
 }
 
 /**
