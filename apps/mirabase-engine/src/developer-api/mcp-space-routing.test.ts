@@ -94,7 +94,7 @@ describe("receipts", () => {
   })
 })
 
-test("an agent's proposed date stays out of the handoff until the reviewer approves it", async () => {
+async function proposeMonday() {
   const principal = "principal-scheduler"
   await fixture.admin.query(
     "INSERT INTO principals (id, tenant, roles, capabilities) VALUES ($1, 'tenant-acme', ARRAY['agent'], ARRAY['knowledge:read', 'knowledge:write'])",
@@ -122,15 +122,46 @@ test("an agent's proposed date stays out of the handoff until the reviewer appro
     expect(current.isError).toBe(false)
     expect(JSON.parse(current.content[0]?.text ?? "")).toMatchObject({ entry_id: entry.id, version_id: version, text })
     const own = await call("/mcp/lean", "mira_read", { space: TREE_SPACE, ref: path }, agent.token)
+    expect(own.isError).toBe(false)
     expect(own.structuredContent).toMatchObject({ path, version_id: version, text, truncated: false })
   }
   await check(version_id, friday)
-  const reviewed = await call("/mcp/full", "mira.proposals.review", { proposal_id: saved.structuredContent?.["proposal_id"], decision: "approve" })
+  const proposalId = identifier(saved.structuredContent?.["proposal_id"])
+  return { target, version_id, monday, proposalId, check }
+}
+
+test("an agent's proposed date stays out of the handoff until the reviewer approves it", async () => {
+  const { version_id, monday, proposalId, check } = await proposeMonday()
+  const reviewed = await call("/mcp/full", "mira.proposals.review", { proposal_id: proposalId, decision: "approve" })
   expect(reviewed.isError, reviewed.content[0]?.text).toBe(false)
   const approved = (JSON.parse(reviewed.content[0]?.text ?? "") as { approved_version_id: string }).approved_version_id
   expect(approved).toEqual(expect.any(String))
   expect(approved).not.toBe(version_id)
   await check(approved, monday)
+})
+
+test("both clients follow a later publication while the proposed date stays open", async () => {
+  const { target, version_id, proposalId, check } = await proposeMonday()
+  const tuesday = "## Approved\nThe release is on Tuesday."
+  const published = await call("/mcp/full", "mira.files.write", { ...target, content: tuesday, if_match: JSON.stringify(version_id) })
+  expect(published.isError).toBe(false)
+  const receipt = JSON.parse(published.content[0]?.text ?? "") as Record<string, unknown>
+  expect(receipt).toMatchObject({ previous_version_id: version_id, version_created: true })
+  const current = identifier(receipt["version_id"])
+  expect(current).not.toBe(version_id)
+  await check(current, tuesday)
+
+  const conflict = await call("/mcp/full", "mira.proposals.review", { proposal_id: proposalId, decision: "approve" })
+  expect(conflict.isError).toBe(true)
+  expect(conflict._meta?.["dev.mirabase/error"]).toMatchObject({
+    status: 409, code: "proposal_conflict", current_version_id: current, remediation: { action: "resubmit_proposal" },
+  })
+  const pending = await call("/mcp/full", "mira.proposals", { action: "get", proposal_id: proposalId })
+  expect(pending.isError).toBe(false)
+  expect(JSON.parse(pending.content[0]?.text ?? "")).toMatchObject({ id: proposalId, status: "open" })
+  const rejected = await call("/mcp/full", "mira.proposals.review", { proposal_id: proposalId, decision: "reject" })
+  expect(rejected.isError).toBe(false)
+  await check(current, tuesday)
 })
 
 const identifier = (value: unknown) => {
