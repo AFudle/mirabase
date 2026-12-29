@@ -165,7 +165,7 @@ describe("proposal write mode", () => {
     expect(written, JSON.stringify(written)).toMatchObject({ applied: false, proposal: { proposal_id: written["proposal_id"] } })
     expect(String((written["proposal"] as Record<string, unknown>)["note"])).toContain("reviewer")
     expect((await done(app, owner.token, "mira.files.read", { path: "/theirs.md" }))["text"]).toBe("human text\n")
-    const edited = await done(app, author.token, "mira.files.edit", { space_id: TREE_SPACE, path: "/theirs.md", edits: [{ old_text: "human", new_text: "agent" }] })
+    const edited = await done(app, author.token, "mira.files.edit", { space_id: TREE_SPACE, path: "/theirs.md", edits: [{ old_text: "human", new_text: "pending" }] })
     expect(edited["applied"]).toBe(false)
     // Own and new files are still written directly: the preference changes only writes that would be 403.
     expect((await done(app, author.token, "mira.files.write", { space_id: TREE_SPACE, path: "/mine.md", content: "mine" }))["version_created"]).toBe(true)
@@ -178,8 +178,20 @@ describe("proposal write mode", () => {
 
     // An author cannot approve their own proposal; the owner can.
     expect((await call(app, author.token, "mira.proposals.review", { proposal_id: proposalId, decision: "approve" })).ok).toBe(false)
-    await done(app, owner.token, "mira.proposals.review", { proposal_id: proposalId, decision: "approve", message: "ok" })
-    expect((await done(app, owner.token, "mira.files.read", { path: "/theirs.md" }))["text"]).toBe("agent text\n")
+    const approved = await done(app, owner.token, "mira.proposals.review", { proposal_id: proposalId, decision: "approve", message: "ok" })
+    const current = await done(app, owner.token, "mira.files.read", { path: "/theirs.md" })
+    expect(current).toMatchObject({ text: "agent text\n", version_id: approved["approved_version_id"] })
+
+    // Publishing one proposal moves the file while the other is still open.
+    const pending = await done(app, author.token, "mira.proposals", { action: "get", proposal_id: edited["proposal_id"] })
+    expect(pending["status"]).toBe("open")
+    const conflict = await call(app, owner.token, "mira.proposals.review", { proposal_id: edited["proposal_id"], decision: "approve" })
+    expect(conflict.error).toMatchObject({ status: 409, code: "proposal_conflict", current_version_id: current["version_id"] })
+    for (const receipt of [written, edited]) {
+      const note = String((receipt["proposal"] as Record<string, unknown>)["note"])
+      expect(note).toContain("Other editors can still change the file. Read it again")
+      expect(note).not.toContain("unchanged until")
+    }
     await processUntilIdle(world.fixture.engine)
 
     const deleted = await call(app, author.token, "mira.files.delete", { space_id: TREE_SPACE, path: "/theirs.md" })
