@@ -159,7 +159,10 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   expect(seen.structuredContent).toMatchObject({
     path, text: reserve.content, version_id: reserved, etag: JSON.stringify(reserved), truncated: false,
   })
-  const content = "The release is on Friday.\nChecks pending."
+  const archive = "## Archive\nThe release is on Friday.\n\n"
+  const friday = "## Approved\nThe release is on Friday."
+  const monday = "## Approved\nThe release is on Monday."
+  const content = archive + friday + "\nChecks pending."
   const first = await call("/mcp/lean", "mira_save", { ...file, content, if_match: seen.structuredContent?.["version_id"] }, chat.token)
   expect(first.isError).toBe(false)
   expect(first.structuredContent).toMatchObject({
@@ -182,22 +185,34 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   }
   const etag = await review(code.token, version, content)
   const secondEtag = await review(secondCode.token, version, content)
-  const edit = await full(code.token, "mira.files.edit", { if_match: etag, edits: [{ old_text: "Friday", new_text: "Monday" }] })
+  const target = { space_id: DESIGN, path }
+  const ambiguous = await call("/mcp/full", "mira.files.edit", {
+    ...target, if_match: etag, edits: [{ old_text: "The release is on Friday.", new_text: "The release is on Monday." }],
+  }, code.token)
+  expect(ambiguous.isError).toBe(true)
+  expect(ambiguous._meta?.["dev.mirabase/error"]).toMatchObject({ code: "edit_ambiguous", status: 422 })
+  const edit = await full(code.token, "mira.files.edit", { if_match: etag, edits: [{ old_text: friday, new_text: monday }] })
   const moved = written(edit, version)
 
   // The other editor's line still matches. It must review the new decision before reporting progress.
   const progress = { edits: [{ old_text: "Checks pending.", new_text: "Checks passed." }] }
-  const late = await call("/mcp/full", "mira.files.edit", { space_id: DESIGN, path, ...progress, if_match: secondEtag }, secondCode.token)
+  const late = await call("/mcp/full", "mira.files.edit", { ...target, ...progress, if_match: secondEtag }, secondCode.token)
   expect(late.isError).toBe(true)
   expect(late._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412, current_version_id: moved })
-  const current = await review(secondCode.token, moved, "The release is on Monday.\nChecks pending.")
+  const current = await review(secondCode.token, moved, archive + monday + "\nChecks pending.")
+  // The Friday sentence alone now matches exactly once, in the archive. Keep the heading in the precondition.
+  const outdated = await call("/mcp/full", "mira.files.edit", {
+    ...target, if_match: current, edits: [{ old_text: friday, new_text: monday }],
+  }, secondCode.token)
+  expect(outdated.isError).toBe(true)
+  expect(outdated._meta?.["dev.mirabase/error"]).toMatchObject({ code: "edit_no_match", status: 422 })
   const checked = await full(secondCode.token, "mira.files.edit", { ...progress, if_match: current })
   const final = written(checked, moved)
 
   const stale = await call("/mcp/lean", "mira_save", { ...file, content: "The release is on Tuesday.", if_match: version }, chat.token)
   expect(stale.isError).toBe(true)
   expect(stale._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412, current_version_id: final })
-  const latest = "The release is on Monday.\nChecks passed."
+  const latest = archive + monday + "\nChecks passed."
   const fresh = await call("/mcp/lean", "mira_read", read, chat.token)
   expect(fresh.isError).toBe(false)
   expect(fresh.structuredContent).toMatchObject({
@@ -205,7 +220,6 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   })
 
   // An old citation and a matching ETag identify content. Neither grants access after revocation.
-  const target = { space_id: DESIGN, path }
   const history = { ...target, version }
   const original = await full(secondCode.token, "mira.files.read", history)
   expect(original).toMatchObject({ entry_id: entryId, version_id: version, text: content })
