@@ -639,6 +639,46 @@ describe("agents", () => {
     expect(factByText(await search(), date).sources).toEqual({ files: 2, independent: 2 })
   })
 
+  test.each([
+    ["two plans", 2, false],
+    ["three plans", 3, false],
+    ["three copies", 3, true],
+  ] as const)("semantic facts recheck corroboration after grouping (%s)", async (_name, files, copies) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const date = "Releases ship on 2026-10-03"
+    for (const path of ["/plan.md", "/calendar.md", "/schedule.md"].slice(0, files)) {
+      await write(at, path, `# ${copies ? "Plan" : path}\n\n${date}.\n`)
+    }
+    const search = async () => factByText((await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "release ship date", type: "fact",
+    }))["data"] as FactItem[], date)
+    const before = await search()
+    expect(before.sources).toEqual({ files, independent: copies ? 1 : files })
+    const remaining = { files: files - 1, independent: copies ? 1 : files - 1 }
+    const { evidence } = await ok<{ evidence: { path: string; evidence_id: string }[] }>(
+      await send(at, "GET", `/v2/knowledge/items/${encodeURIComponent(before.id)}?view=evidence`),
+    )
+    const other = evidence.find((row) => row.evidence_id !== before.evidence_ref)
+    if (!other) throw new Error("expected a second source")
+    const read = knowledge.withFactDetails
+    const details = vi.spyOn(knowledge, "withFactDetails").mockImplementationOnce(async (...args) => {
+      await ok(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(other.path)}`, {
+        method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+        body: "Releases ship on 2026-10-19.\n",
+      }))
+      return read(...args)
+    })
+    try {
+      const during = await search()
+      expect(details).toHaveBeenCalledOnce()
+      expect(during.evidence_ref).toBe(before.evidence_ref)
+      expect.soft(during.sources).toEqual(remaining)
+    } finally {
+      details.mockRestore()
+    }
+    expect((await search()).sources).toEqual(remaining)
+  })
+
   test("semantic results count and cite only files that still support the date", async () => {
     const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
     const date = "Releases ship on 2026-10-03"
