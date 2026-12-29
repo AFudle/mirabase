@@ -133,6 +133,11 @@ test("an agent's proposed date stays out of the handoff until the reviewer appro
   await check(approved, monday)
 })
 
+const identifier = (value: unknown) => {
+  if (typeof value !== "string" || value.trim() === "") throw new Error("Expected an entry or version id")
+  return value
+}
+
 test("a decision shared across lean and full MCP tools survives a stale save and stays inside its Space", async () => {
   await fixture.admin.query(
     `INSERT INTO principals (id, tenant, roles, capabilities)
@@ -177,10 +182,6 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   }
 
   // Lean path reads return a path and version, but no entry id. Bind them to the reservation and the save receipt.
-  const identifier = (value: unknown) => {
-    if (typeof value !== "string" || value.trim() === "") throw new Error("Expected an entry or version id")
-    return value
-  }
   const reserve = { space_id: DESIGN, path, content: "Pending approval.", create_only: true }
   const empty = await full(code.token, "mira.files.write", reserve)
   const entryId = identifier((empty["entry"] as { id: unknown }).id)
@@ -284,6 +285,62 @@ test("a decision shared across lean and full MCP tools survives a stale save and
     }
   }
   await review(code.token, final, latest)
+})
+
+test("a returning chat distinguishes a newer decision from a receipt and an identical copy at the same path", async () => {
+  await fixture.admin.query(
+    "INSERT INTO space_acl (tenant, space_id, principal_id, role) VALUES ('tenant-acme', $1, 'principal-editor', 'viewer')",
+    [DESIGN],
+  )
+  const chat = await fixture.seedKey({ principalId: "principal-editor", capabilities: ["knowledge:read"], allowedSpaceIds: [DESIGN] })
+  const path = "/decisions/release.md"
+  const passed = "## Approved\nThe release is on Monday.\nChecks passed."
+  const reopened = "## Approved\nThe release is on Tuesday.\nChecks reopened."
+  const saved = await call("/mcp/lean", "mira_save", { kind: "file", space: DESIGN, path, content: passed })
+  expect(saved.isError).toBe(false)
+  const entryId = identifier(saved.structuredContent?.["entry_id"])
+  const receipt = identifier(saved.structuredContent?.["version_id"])
+  const edit = await call("/mcp/full", "mira.files.edit", {
+    space_id: DESIGN, path, if_match: JSON.stringify(receipt), edits: [{ old_text: passed, new_text: reopened }],
+  })
+  expect(edit.isError).toBe(false)
+  const written = JSON.parse(edit.content[0]?.text ?? "") as Record<string, unknown>
+  expect(written).toMatchObject({ entry: { id: entryId }, previous_version_id: receipt, version_created: true })
+  const version = identifier(written["version_id"])
+  expect(version).not.toBe(receipt)
+
+  const current = () => call("/mcp/lean", "mira_read", { space: DESIGN, ref: path }, chat.token)
+  const pinned = (id: string) => call("/mcp/lean", "mira_read", {
+    ref: `mirabase://entries/${entryId}?version=${id}`,
+  }, chat.token)
+  const latest = await current()
+  expect(latest.structuredContent).toMatchObject({ path, version_id: version, text: reopened, truncated: false })
+  expect((await pinned(receipt)).structuredContent).toMatchObject({ entry_id: entryId, version_id: receipt, text: passed, truncated: false })
+  expect((await pinned(version)).structuredContent).toMatchObject({ entry_id: entryId, version_id: version, text: reopened, truncated: false })
+  expect((await current()).structuredContent).toMatchObject({ path, version_id: version, text: reopened, truncated: false })
+
+  // A path read does not identify the entry. Check its version against the original entry, even when the bytes match.
+  const moved = await call("/mcp/full", "mira.files.move", {
+    space_id: DESIGN, operations: [{ op: "move", from: path, to: "/previous.md" }, { op: "copy", from: "/previous.md", to: path }],
+  })
+  expect(moved.isError).toBe(false)
+  const copy = await current()
+  expect(copy.structuredContent).toMatchObject({ path, version_id: expect.any(String), text: reopened, truncated: false })
+  const replacement = identifier(copy.structuredContent?.["version_id"])
+  expect(replacement).not.toBe(version)
+  const mismatch = await pinned(replacement)
+  expect(mismatch.isError).toBe(true)
+  expect(mismatch._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+  expect(mismatch.structuredContent).toBeUndefined()
+  expect((await pinned(version)).structuredContent).toMatchObject({ entry_id: entryId, version_id: version, text: reopened })
+
+  await fixture.admin.query("DELETE FROM space_acl WHERE tenant = 'tenant-acme' AND space_id = $1 AND principal_id = 'principal-editor'", [DESIGN])
+  for (const result of [await current(), await pinned(receipt), await pinned(version)]) {
+    expect(result.isError).toBe(true)
+    expect(result._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+    expect(result.structuredContent).toBeUndefined()
+    expect(JSON.stringify(result)).not.toMatch(/Monday|Tuesday|Checks passed|Checks reopened/u)
+  }
 })
 
 test("a chat limited to the shared Space cannot read or replace the caller's private decision", async () => {
