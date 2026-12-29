@@ -190,6 +190,27 @@ describe("a statement copied from its quotes", () => {
     expect(factGrounding("13 March is the launch today.\n3 March is the launchpad test.", fact(spaced, spaced)).grounded).toBe(false)
   })
 
+  test.each([
+    ["3 March is the deadline.", "3 March is the deadline\n."],
+    ["3 March is the deadline\n.", "3 March is the deadline."],
+    ["3号是截止日。", "3号是截止日\n。"],
+  ])("a partial match for %s cannot hide a complete date with different spacing before the stop", (quote, whole) => {
+    const input = fact(quote, quote)
+    const twice = { ...input, sources: [...input.sources, ...input.sources] }
+    const partial = "1" + quote
+    for (const source of [partial + "\n" + whole, whole + "\n" + partial]) {
+      expect(factGrounding(source, twice)).toMatchObject({ grounded: true, quoted: true })
+    }
+    expect(factGrounding(partial + "\n1" + whole, twice).grounded).toBe(false)
+  })
+
+  test("a dot in a name or decimal is not a wrapped stop", () => {
+    const quote = "3 March is the launch."
+    const source = "13 March is the launch.\n3 March is the launch .NET\n3 March is the launch .5"
+    expect(factGrounding(source, fact(quote, quote)).grounded).toBe(false)
+    expect(factGrounding(source + "\n3 March is the launch\n.", fact(quote, quote)).grounded).toBe(true)
+  })
+
   test("repeating a truncated date cannot corroborate it", () => {
     const quote = "The launch is on March 3"
     const source = quote + "0.\nThe venue is Oslo."

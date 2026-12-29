@@ -13,8 +13,8 @@ export function quoteWindow(content: string, span: { readonly start: number; rea
 }
 
 /** Match the same ASCII digit boundaries as sourceQuotePositionSql. */
-export function quoteIndex(text: string, quote: string, wholeNumbers: boolean): number {
-  let at = text.indexOf(quote)
+export function quoteIndex(text: string, quote: string, wholeNumbers: boolean, from = 0): number {
+  let at = text.indexOf(quote, from)
   if (!wholeNumbers || at < 0) return at
   const left = digit(quote.charCodeAt(0))
   const right = digit(quote.charCodeAt(quote.length - 1))

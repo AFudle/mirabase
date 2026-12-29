@@ -202,12 +202,20 @@ const FINAL_STOP = / ?[.。]$/u
 /** No match is different from finding the quote only inside another number. */
 function partialMatch(text: string, quote: string): boolean | undefined {
   // Prefer the full quote. Stripping a real period could turn "launch." into a match for "launchpad".
-  if (text.includes(quote)) return quoteIndex(text, quote, true) < 0
+  const exact = text.includes(quote)
+  if (exact && quoteIndex(text, quote, true) >= 0) return false
   const bare = quote.replace(FINAL_STOP, "")
-  if (bare === quote) return undefined
+  if (bare === quote) return exact ? true : undefined
   const stop = quote.slice(-1)
   const prefix = quote.slice(0, -1)
   const alternate = (prefix === bare ? bare + " " : bare) + stop
+  if (exact) {
+    // A partial match can hide a complete one with a wrapped stop. Neither ".NET" nor ".5" is a stop.
+    for (let at = quoteIndex(text, alternate, true); at >= 0; at = quoteIndex(text, alternate, true, at + 1)) {
+      if (stop === "。" || !/^[\p{L}\p{N}]/u.test(text.slice(at + alternate.length))) return false
+    }
+    return true
+  }
   if (text.includes(alternate)) return quoteIndex(text, alternate, true) < 0
   // A space that was in the quote can still distinguish a word from its prefix.
   if (prefix !== bare && text.includes(prefix)) return quoteIndex(text, prefix, true) < 0
