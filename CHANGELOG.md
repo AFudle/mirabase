@@ -59,7 +59,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Memory: publishing a file edit no longer counts part of a longer run of ASCII digits as evidence for the old value.
   Changing `March 3` to `March 30` marks the old quote stale unless it still appears elsewhere. The next extraction
   skips partial numbers inside its windows and can link the superseded date to its replacement (#735).
-  A statement copied from a single quote that only matches part of a number no longer gets confirmed (#738).
+  A statement copied from a single quote that only matches part of a number no longer gets confirmed, even when
+  the date wraps across lines. A complete date elsewhere in the text still counts (#738).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each

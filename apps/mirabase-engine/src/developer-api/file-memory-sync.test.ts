@@ -408,26 +408,41 @@ describe("file → memory sync matrix", () => {
     expect(await provenanceVersions(o, entry)).toEqual([last.version])
   }, 120_000)
 
-  test("a distiller copying a partial date cannot confirm it on ingestion or after an edit", async () => {
-    const date = "The launch is on March 3"
-    const venue = "The venue is Oslo."
-    const o = await open(ENV, {
+  // The extractor always returns the short date, even when the source says March 30.
+  function copiedLaunch(date: string, venue: string): FactExtractor {
+    return {
       configured: true,
       extractFacts: (prompt) => {
         const event = promptEvent(prompt)
-        // The extractor drops the last digit even when the document says March 30.
-        const memoryFacts = [date, venue].filter((quote) => event.text.includes(quote)).map((quote, index) => ({
+        const memoryFacts = [date, venue].map((quote, index) => ({
           id: `f${String(index)}`, kind: "decision", statement: quote, sources: [{ rawEventId: event.id, quote }],
         }))
         return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
       },
-    })
+    }
+  }
+
+  test("a distiller copying a partial date cannot confirm it on ingestion or after an edit", async () => {
+    const date = "The launch is on March 3"
+    const venue = "The venue is Oslo."
+    const o = await open(ENV, copiedLaunch(date, venue))
     const path = "/docs/calendar.md"
     const { entry } = await sync(o, path, `${date}0.\n${venue}`)
     expect(await texts(o, entry)).toEqual([venue])
     await sync(o, path, `${date}.\n${venue}`)
     expect(await texts(o, entry)).toEqual([date, venue])
     await sync(o, path, `Updated plan\n${date}0.\n${venue}`)
+    expect(await texts(o, entry)).toEqual([venue])
+  }, 120_000)
+
+  test("a wrapped date survives a partial match elsewhere until the wrapped date also changes", async () => {
+    const date = "The launch is on March 3"
+    const venue = "The venue is Oslo."
+    const o = await open(ENV, copiedLaunch(date, venue))
+    const path = "/docs/wrapped.md"
+    const { entry } = await sync(o, path, `${date}0.\nThe launch is on March\n3.\n${venue}`)
+    expect(await texts(o, entry)).toEqual([date, venue])
+    await sync(o, path, `The launch is on March\n30.\n${venue}`)
     expect(await texts(o, entry)).toEqual([venue])
   }, 120_000)
 

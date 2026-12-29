@@ -150,6 +150,46 @@ describe("a statement copied from a single quote", () => {
     }
   })
 
+  test("a partial date elsewhere does not invalidate a complete date across a line break", () => {
+    const quote = "The launch is on March 3"
+    const wrapped = "The launch is on March\r\n  3."
+    for (const source of [wrapped, quote + "0.\n" + wrapped, wrapped + "\n" + quote + "0."]) {
+      expect(factGrounding(source, fact(quote, quote))).toMatchObject({ grounded: true, quoted: true })
+    }
+  })
+
+  test.each([
+    ["The launch is on March\n30.", "The launch is on March 3", "The launch is on March 3."],
+    ["The launch is on March 30.", "THE LAUNCH IS ON MARCH 3", "The launch is on March 3."],
+    ["13 March is the deadline.", "3 March is the deadline.", "3 March is the deadline"],
+    ["费用为 1200。", "费用为 120。", "费用为 120。"],
+    ["费用为 1200。", "费用为 120。", "费用为 120."],
+    ["The launch is on March 30.", "The launch is on March 3", "The launch is on\nMarch 3"],
+  ])("a copied number stays partial after formatting changes in %s", (source, quote, statement) => {
+    const input = fact(statement, quote)
+    expect(factGrounding(source, input)).toMatchObject({ grounded: false, quoted: false })
+    expect(factGrounding(source, input, true).grounded).toBe(false)
+  })
+
+  test("an unrelated word prefix cannot supply the complete quote", () => {
+    const quote = "3 March is the launch."
+    const source = "13 March is the launch.\n3 March is the launchpad test."
+    expect(factGrounding(source, fact(quote, quote)).grounded).toBe(false)
+    expect(factGrounding(source + "\n" + quote, fact(quote, quote)).grounded).toBe(true)
+  })
+
+  test("a complete number with a different unit cannot override a partial match", () => {
+    const quote = "3 MB are reserved."
+    const source = "13 MB are reserved.\n3 Mb are reserved."
+    expect(factGrounding(source, fact(quote, quote)).grounded).toBe(false)
+    expect(factGrounding(source + "\n3 MB are reserved.", fact(quote, quote)).grounded).toBe(true)
+  })
+
+  test("a space still separates two numbers", () => {
+    const quote = "3 tickets remain"
+    expect(factGrounding("13 tickets remain. Row 1 3 tickets remain.", fact(quote, quote)).grounded).toBe(true)
+  })
+
   test("a shortened excerpt need not mean the statement copied a wrong number", () => {
     const actual = "The launch is on March 30."
     expect(factGrounding(actual, fact(actual, "The launch is on March 3")).grounded).toBe(true)

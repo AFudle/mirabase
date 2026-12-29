@@ -105,7 +105,7 @@ function contentWord(word: string): boolean {
 }
 
 type SourceIndex = {
-  readonly original: string
+  readonly partialNumber: (quote: string, lower: string) => boolean
   readonly text: string
   readonly squeezed: string
   readonly stems: ReadonlySet<string>
@@ -148,10 +148,25 @@ function cjkShare(parts: Tokens): number {
   return letters === 0 ? 0 : parts.characters.length / letters
 }
 
+// Preserve separators between numbers. Removing all whitespace would turn "1 3" into "13".
+function spaced(text: string): string {
+  return text.replace(/\s+/gu, " ")
+}
+
 function sourceIndex(content: string): SourceIndex {
   const parts = tokens(content)
+  // Build these views only for copied numeric quotes, once per batch.
+  let wrapped: string | undefined
+  let folded: string | undefined
   return {
-    original: content,
+    partialNumber(quote, lower) {
+      wrapped ??= spaced(content)
+      // A differently cased unit ("Mb") must not override a partial hit with the original unit ("13 MB").
+      const match = partialMatch(wrapped, quote)
+      if (match !== undefined) return match
+      folded ??= wrapped.toLowerCase()
+      return partialMatch(folded, lower) ?? false
+    },
     text: normalized(content),
     squeezed: squeeze(content),
     stems: new Set(parts.words.map(stem)),
@@ -181,16 +196,28 @@ export type FactGrounding = {
   readonly quoted: boolean
 }
 
+/** No match is different from finding the quote only inside another number. */
+function partialMatch(text: string, quote: string): boolean | undefined {
+  // Prefer the full quote. Stripping a real period could turn "launch." into a match for "launchpad".
+  if (text.includes(quote)) return quoteIndex(text, quote, true) < 0
+  const bare = quote.replace(/[.。]$/u, "")
+  if (bare !== quote && text.includes(bare)) return quoteIndex(text, bare, true) < 0
+  return undefined
+}
+
 /**
  * When the extractor copies its only quote as the statement, word overlap cannot justify a different number.
- * "March 3" can share every content word with "March 30". Only reject a literal hit with no complete occurrence.
+ * "March 3" can share every content word with "March 30". Wrapping either date across lines does not change its value.
  */
 function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolean {
-  const quote = fact.sources?.length === 1 ? fact.sources[0]?.quote?.trim() : undefined
-  if (quote === undefined || !/^[0-9]|[0-9]$/u.test(quote)) return false
-  const statement = fact.statement.trim()
-  if (statement !== quote && statement.replace(/[.。]$/u, "") !== quote) return false
-  return source.original.includes(quote) && quoteIndex(source.original, quote, true) < 0
+  const raw = fact.sources?.length === 1 ? fact.sources[0]?.quote : undefined
+  if (raw === undefined) return false
+  const quote = spaced(raw.trim())
+  if (!/^[0-9]|[0-9][.。]?$/u.test(quote)) return false
+  const lower = quote.toLowerCase()
+  const statement = spaced(fact.statement.trim()).toLowerCase().replace(/[.。]$/u, "")
+  if (statement !== lower && statement !== lower.replace(/[.。]$/u, "")) return false
+  return source.partialNumber(quote, lower)
 }
 
 function judge(source: SourceIndex, fact: MemoryFactInput, translated = false): FactGrounding {
