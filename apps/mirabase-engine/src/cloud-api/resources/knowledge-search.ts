@@ -8,7 +8,7 @@ import { scopeEngine } from "../../access/tenant-scope.js"
 import type { Engine } from "../../engine.js"
 import { EngineError } from "../../engine-error.js"
 import { parseCloudInput, type CloudHonoEnv } from "../http.js"
-import { DOCUMENT_SOURCE_TYPES, listKnowledgeItems, readKnowledgeTables, withFactDetails, type FactGroup, type KnowledgeItem } from "../knowledge-view.js"
+import { DOCUMENT_SOURCE_TYPES, listKnowledgeItems, readFallbackVersions, readKnowledgeTables, withFactDetails, type FactGroup, type KnowledgeItem } from "../knowledge-view.js"
 import { noteRequestTrace } from "../request-logs/middleware.js"
 import { billableReadRetryKey, chargeAndReport } from "../request-charge.js"
 import { DeveloperSearchRequestSchema, DeveloperSearchResponseSchema } from "./developer-retrieval-contract.js"
@@ -55,10 +55,12 @@ export async function knowledgeSemanticItems(
   const retryKey = billableReadRetryKey(context, auth, "search", raw)
   const lease = await waitForDeveloperRetrievalLease(engine.env, auth, context.req.raw.signal, context.get("developerPlanLimits"))
   let found: ReturnType<typeof DeveloperSearchResponseSchema.parse>
+  // Record documents before equal statements collapse to one source and the result limit applies.
+  const memorySources = new Set<string>()
   try {
     const { response } = await runSearch({
       engine: scopeEngine(engine, auth), auth, input: search, path: undefined, lease, startedAtMs: Date.now(),
-      signal: context.req.raw.signal, memoriesAlongside: true,
+      signal: context.req.raw.signal, onMemorySource: (entryId) => memorySources.add(entryId),
     })
     found = DeveloperSearchResponseSchema.parse(response)
   } catch (error) {
@@ -75,7 +77,6 @@ export async function knowledgeSemanticItems(
   const [listed, tables] = await Promise.all([
     wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, {
       type: "fact", sort: "sources", currentSupport: true,
-      ...(input.types.includes("passage") ? { passageEntries: hitEntries } : {}),
     }) : undefined,
     input.types.includes("table") || input.types.includes("passage") ? readKnowledgeTables(engine, auth, input.spaceId, hitEntries) : [],
   ])
@@ -88,6 +89,7 @@ export async function knowledgeSemanticItems(
   const groups: FactGroup[] = []
   const order: ({ readonly fact: string } | { readonly item: SearchItem })[] = []
   const seen = new Set<string>()
+  const fallbacks = new Set<string>()
   const pushFact = (memory: SearchMemory): boolean => {
     const group = groupOf.get(memory.id)
     if (group === undefined) return false
@@ -108,10 +110,7 @@ export async function knowledgeSemanticItems(
       continue
     }
     if (carried || !input.types.includes("passage")) continue
-    // A deletion or rewrite can remove the group altogether. Only fall back to the
-    // document passage if the authorized read at grouping still sees that version.
-    if (attached.length > 0 && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)
-      && listed?.passageVersions?.get(hit.entry_id) !== hit.version_id) continue
+    if (wantFacts && memorySources.has(hit.entry_id) && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) fallbacks.add(hit.entry_id)
     const id = `passage:${hit.citation_id}`
     if (seen.has(id)) continue
     seen.add(id)
@@ -122,9 +121,17 @@ export async function knowledgeSemanticItems(
   }
   if (wantFacts) for (const memory of memories) pushFact(memory)
 
-  const facts = new Map((await withFactDetails(engine, auth, input.spaceId, groups, { currentSupport: true })).map((item) => [item.memory_id, item]))
+  const [details, versions] = await Promise.all([
+    withFactDetails(engine, auth, input.spaceId, groups, { currentSupport: true }),
+    readFallbackVersions(engine, auth, input.spaceId, fallbacks),
+  ])
+  const facts = new Map(details.map((item) => [item.memory_id, item]))
   const items = order.flatMap((slot): SearchItem[] => {
-    if ("item" in slot) return [slot.item]
+    if ("item" in slot) {
+      const { item } = slot
+      if (item.type === "passage" && fallbacks.has(item.entry_id) && versions.get(item.entry_id) !== item.version_id) return []
+      return [item]
+    }
     const fact = facts.get(slot.fact)
     return fact === undefined ? [] : [fact]
   }).slice(0, input.limit)

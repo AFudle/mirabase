@@ -342,6 +342,12 @@ function shiftedStatusSql(): string {
            `
 }
 
+/** A pending reprocess still serves the same content. A pending edit can invalidate both a fact and its fallback passage. */
+export const publishedSearchVersionSql = `(e.latest_version_id = e.current_version_id OR EXISTS (
+  SELECT 1 FROM reprocess_requests rr WHERE rr.tenant = e.tenant AND rr.entry_id = e.id
+    AND rr.source_version_id = e.current_version_id AND rr.target_version_id = e.latest_version_id
+))`
+
 /**
  * A reviewed fact can outlive its source. Search has no passage warning while an edit is pending.
  * A reprocess of the published version is not an edit. Context checks the cited published version.
@@ -349,10 +355,7 @@ function shiftedStatusSql(): string {
  * retired quotes from earlier wordings. Only a fact with no source rows can rely on its extraction ledger.
  */
 function fileSupportSql(retrieval: Retrieval): string {
-  const published = retrieval === "context" ? "" : `(e.latest_version_id = e.current_version_id OR EXISTS (
-    SELECT 1 FROM reprocess_requests rr WHERE rr.tenant = e.tenant AND rr.entry_id = e.id
-      AND rr.source_version_id = e.current_version_id AND rr.target_version_id = e.latest_version_id
-  )) AND `
+  const published = retrieval === "context" ? "" : `${publishedSearchVersionSql} AND `
   return `(e.source_type <> 'file' OR (${published}(
     SELECT CASE WHEN count(*) = 0 THEN ledger.version_id = e.current_version_id
                 ELSE bool_and(p.state = 'live' AND (p.version_id = e.current_version_id) IS TRUE)

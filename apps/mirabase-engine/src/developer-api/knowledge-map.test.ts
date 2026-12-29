@@ -553,23 +553,63 @@ describe("agents", () => {
     expect(fresh.quote).toBe(next)
   })
 
-  test("mixed search does not fall back to a deleted file after its fact disappears", async () => {
+  test.each([
+    ["deletion", ["/plan.md"]],
+    ["pending edit", ["/plan.md"]],
+    ["pending edit", ["/plan.md", "/calendar.md"]],
+  ] as const)("mixed search drops old passages after a %s in %j", async (change, paths) => {
     const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
-    const path = "/plan.md"
     const date = "The launch is on March 3"
-    await write(at, path, "The launch has been scheduled.\n" + date)
+    // Distinct files can carry the same statement. Retrieval lists it only once.
+    for (const path of paths) await write(at, path, `# ${path}\n\nThe launch has been scheduled.\n${date}`)
     const search = async () => (await called(at, "mira.knowledge.search", {
       space_id: TREE_SPACE, query: "March 3",
     }))["data"] as FactItem[]
-    expect(factByText(await search(), date)).toMatchObject({ status: "confirmed" })
+    expect(factByText(await search(), date)).toMatchObject({ status: "confirmed", sources: { files: paths.length } })
     const list = knowledge.listKnowledgeItems
     const grouping = vi.spyOn(knowledge, "listKnowledgeItems").mockImplementationOnce(async (...args) => {
-      expect((await send(at, "DELETE", `${SPACE}/files?path=${encodeURIComponent(path)}`)).status).toBeLessThan(300)
+      for (const path of paths) {
+        const url = `${SPACE}/files?path=${encodeURIComponent(path)}`
+        if (change === "deletion") expect((await send(at, "DELETE", url)).status).toBeLessThan(300)
+        else await ok(await at.app.request(url, {
+          method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+          body: "The launch is on April 8",
+        }))
+      }
       return list(...args)
     })
     try {
       expect(await search()).toEqual([])
       expect(grouping).toHaveBeenCalledOnce()
+    } finally {
+      grouping.mockRestore()
+    }
+  })
+
+  test.each(["reprocess", "delete"])("mixed search rechecks an ungrouped passage after grouping (%s)", async (action) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const path = "/plan.md"
+    const date = "The launch is on March 3"
+    const entry = await write(at, path, "The launch has been scheduled.\n" + date)
+    const search = async () => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "March 3",
+    }))["data"] as FactItem[]
+    const fact = factByText(await search(), date)
+    const list = knowledge.listKnowledgeItems
+    const grouping = vi.spyOn(knowledge, "listKnowledgeItems").mockImplementationOnce(async (...args) => {
+      // Simulate a fact returning to review while its source is still readable.
+      await at.fixture.admin.query("UPDATE facts SET review_state = 'pending' WHERE id = $1", [fact.memory_id])
+      const result = await list(...args)
+      expect(result.items).toEqual([])
+      if (action === "delete") expect((await send(at, "DELETE", `${SPACE}/files?path=${encodeURIComponent(path)}`)).status).toBeLessThan(300)
+      else expect((await send(at, "POST", `/v2/entries/${entry}/reprocess`)).status).toBe(202)
+      return result
+    })
+    try {
+      const hits = await search()
+      expect(grouping).toHaveBeenCalledOnce()
+      if (action === "delete") expect(hits).toEqual([])
+      else expect(hits).toEqual([expect.objectContaining({ type: "passage", entry_id: entry, text: expect.stringContaining(date) })])
     } finally {
       grouping.mockRestore()
     }

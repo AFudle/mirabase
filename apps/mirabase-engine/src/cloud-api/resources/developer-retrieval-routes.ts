@@ -289,9 +289,9 @@ export type SearchOptions = {
   /**
    * Also returns the memories behind the passages, as `output: "memories"` reads them, next to the passages. Only the
    * knowledge items search passes it (`knowledge-search.ts`); the public routes never do, so their responses are
-   * unchanged.
+   * unchanged. Record the sources before identical statements are collapsed.
    */
-  readonly memoriesAlongside?: boolean
+  readonly onMemorySource?: (entryId: string) => void
 }
 
 /**
@@ -519,16 +519,18 @@ async function searchBeforeDeadline(options: SearchOptions) {
   // Entries in scope are still being processed and may be missing from the result (`processing-progress.ts`).
   const pending = asOf !== undefined ? undefined : await beforeDeadline(() => readPendingProcessing(engine.db, auth, spaces))
   const moment = await beforeDeadline(() => momentReport(engine, auth, spaces, plan))
-  const alongside = options.memoriesAlongside === true ? await beforeDeadline(async () => {
+  const { onMemorySource } = options
+  const alongside = onMemorySource === undefined ? undefined : await beforeDeadline(async () => {
     const kinds = await readEntryMemoryKinds(engine.db, auth.tenant_id, [...new Set(outcome.results.map((hit) => hit.entry_id))])
     return searchMemoriesOf({
+      onSource: onMemorySource,
       engine, query: input.query, limit, read: (ids) => readConfirmedFactMemories(engine, auth, ids, asOf, "search"),
       hits: outcome.results.map((hit) => ({
         chunkId: hit.chunk_id, entryId: hit.entry_id, text: maskedSnippet(hit, directives, times.get(hit.version_id)), memoryKind: kinds.get(hit.entry_id),
         factId: outcome.factIds.get(hit.chunk_id), path: paths.get(hit.entry_id)?.path, url: urls.get(hit.entry_id),
       })),
     })
-  }) : undefined
+  })
   return {
     response: {
       data: searchHitFields(delivered, input.fields), trace_id: outcome.traceId, partial: outcome.partial,

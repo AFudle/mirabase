@@ -22,7 +22,7 @@ import { SYSTEM_ROOT_KEY } from "../paths/normalize.js"
 import { distillAvailability, seesDeploymentState, type DistillAvailability } from "./memory-processing.js"
 import { directiveMode } from "../memory/capability-switches.js"
 import { maskAroundQuote, readDirectivesInSpaces, wholeSentences, type Directive } from "../recall/directive-masking.js"
-import { visibleFactRowsSql, type VisibleFactRow } from "./memory-view.js"
+import { publishedSearchVersionSql, visibleFactRowsSql, type VisibleFactRow } from "./memory-view.js"
 import { statementKeySql } from "../memory-model/statement-key.js"
 import { captureMediaTypeSql } from "../entries/original-size.js"
 
@@ -120,7 +120,9 @@ export type ExtractionState = "extracted" | "pending" | "failed" | "skipped" | "
  * One statement: the documents of a Space the caller can read, with what the map, the attention list and the folding
  * need. At most `KNOWLEDGE_COUNT_CAP + 1` rows, so counts are exact up to the cap.
  */
-async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[]): Promise<readonly DocRow[]> {
+async function readDocs(
+  engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[], mode: "map" | "fallback" = "map",
+): Promise<readonly DocRow[]> {
   const params: unknown[] = []
   const scope = entryVisibility(params, auth)
   const clauses = [
@@ -128,6 +130,7 @@ async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entr
     `e.source_type = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])`, "e.memory_kind IS NULL",
     `node.root_key IS DISTINCT FROM $${params.push(SYSTEM_ROOT_KEY)}`, `NOT ${entryIsTaskRecordSql("e")}`,
     ...(entryIds === undefined ? [] : [`e.id = ANY($${params.push([...entryIds])}::text[])`]),
+    ...(mode === "fallback" ? [`(e.source_type <> 'file' OR ${publishedSearchVersionSql})`] : []),
   ]
   const tenant = `$${params.push(auth.tenant_id)}`
   // Every per-document lookup is a correlated subquery or a LATERAL with an aggregate or a LIMIT, never a plain join:
@@ -675,8 +678,6 @@ export type ItemsQuery = {
   readonly type: "fact" | "table" | "attention"
   /** Only semantic retrieval requires the current search support check. */
   readonly currentSupport?: boolean
-  /** At most one page of semantic hits whose passage versions need checking. */
-  readonly passageEntries?: readonly string[]
   readonly attention?: AttentionKind
   readonly q?: string
   readonly figures?: boolean
@@ -690,8 +691,6 @@ export type ItemsQuery = {
 export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spaceId: string, query: ItemsQuery): Promise<{
   readonly items: readonly KnowledgeItem[] | readonly FactGroup[]
   readonly capped: boolean
-  /** Published versions of the requested readable documents at grouping. */
-  readonly passageVersions?: ReadonlyMap<string, string | null>
 }> {
   switch (query.type) {
     case "fact": {
@@ -708,16 +707,7 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
       const sorted = query.sort === "recent"
         ? facts.toSorted((a, b) => b.latest.localeCompare(a.latest) || a.id.localeCompare(b.id))
         : facts.toSorted((a, b) => b.independent - a.independent || b.files - a.files || a.statement_key.localeCompare(b.statement_key))
-      const passageVersions = new Map<string, string | null>()
-      if (query.passageEntries?.length) {
-        // A capped map can omit a readable hit. Check those ids in one bounded read.
-        const wanted = new Set(query.passageEntries)
-        for (const row of docRows) if (wanted.delete(row.id)) passageVersions.set(row.id, row.current_version_id)
-        if (docRows.length > KNOWLEDGE_COUNT_CAP && wanted.size > 0) {
-          for (const row of await readDocs(engine, auth, spaceId, [...wanted])) passageVersions.set(row.id, row.current_version_id)
-        }
-      }
-      return { items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP, passageVersions }
+      return { items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP }
     }
     case "table": {
       const sheets = await readSheets(engine, auth, spaceId)
@@ -1067,6 +1057,15 @@ export async function readFactItem(
 /** The documents of a Space with only `entryIds`, through the same predicate as the map. */
 export async function readKnowledgeDocs(engine: Engine, auth: AuthContext, spaceId: string, entryIds: readonly string[]): Promise<readonly KnowledgeDoc[]> {
   return docsOf(await readDocs(engine, auth, spaceId, entryIds), distillAvailability(engine))
+}
+
+/** Recheck passage sources after grouping. The document map can predate an edit or deletion. */
+export async function readFallbackVersions(
+  engine: Engine, auth: AuthContext, spaceId: string, entryIds: ReadonlySet<string>,
+): Promise<ReadonlyMap<string, string | null>> {
+  if (entryIds.size === 0) return new Map()
+  const docs = await readDocs(engine, auth, spaceId, [...entryIds], "fallback")
+  return new Map(docs.map((doc) => [doc.id, doc.current_version_id]))
 }
 
 /** A table item: the sheet of the current version of a document the caller can read. */

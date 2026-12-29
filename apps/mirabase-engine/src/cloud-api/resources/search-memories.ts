@@ -96,6 +96,8 @@ export async function searchMemoriesOf(input: {
   readonly query: string
   readonly limit: number
   readonly hits: readonly MemorySourceHit[]
+  /** Knowledge search must also check passages whose matching sentence was deduplicated. */
+  readonly onSource?: (entryId: string) => void
   readonly read: (factIds: readonly string[]) => Promise<ReadonlyMap<string, RoutedMemory>>
 }): Promise<readonly SearchMemory[]> {
   const passages = input.hits.filter((hit) => hit.memoryKind === undefined)
@@ -114,6 +116,7 @@ export async function searchMemoriesOf(input: {
     // A forget request is listed under `/v2/forget-requests`, not served as a memory: its statement restates what the
     // user asked to forget.
     if (memory.kind === DIRECTIVE_KIND) return
+    input.onSource?.(memory.entry_id)
     const key = statementKey(memory.text)
     if (seenIds.has(memory.id) || seenStatements.has(key)) return
     seenIds.add(memory.id)
