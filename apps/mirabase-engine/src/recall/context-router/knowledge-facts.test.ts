@@ -199,6 +199,26 @@ describe("knowledgeHits", () => {
     expect(result.marks.get("chk_1")).toEqual({ factId: memory.id, files: 2, independent: 1 })
   })
 
+  test("keeps the passage only when both copies of the quote start in the chunk", () => {
+    const quote = "The cart cache TTL is 300 seconds."
+    const archive = `# Archive 📝\n${quote}\n\n`
+    const approved = `# Approved ✅\n${quote}\n`
+    const whole = hit(archive + approved)
+    const both = run("cart cache TTL", [whole])
+    expect(both.marks.size).toBe(0)
+    expect(both.hits[0]).toBe(whole)
+
+    const start = Buffer.byteLength(archive + "# Approved ✅\n")
+    const through = (end: number) => ({ ...whole, text: Buffer.from(whole.text).subarray(0, end).toString(), locator: { ...whole.locator!, charEnd: end } })
+    expect(run("cart cache TTL", [through(start + 1)]).marks.size).toBe(0)
+    expect(run("cart cache TTL", [through(start)]).marks.size).toBe(1)
+
+    const second = { ...whole, text: approved, locator: { ...whole.locator!, charStart: Buffer.byteLength(archive) } }
+    const narrowed = run("cart cache TTL", [second])
+    expect(narrowed.marks.size).toBe(1)
+    expect(narrowed.hits[0]?.locator?.charStart).toBe(start)
+  })
+
   test("leaves the hit when the quote is not in the chunk's range, the fact is unknown, or the hit is not eligible", () => {
     const outside = hit(content, { locator: { page: null, startMs: null, endMs: null, charStart: 0, charEnd: 8, modality: null, dom: null } as NonNullable<ChunkHit["locator"]> })
     for (const result of [run("cart cache TTL", [outside]), run("cart cache TTL", [hit(content)], false)]) {

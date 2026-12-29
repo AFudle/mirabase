@@ -60,6 +60,7 @@ Template for each release. Keep the headings in this order and leave out the emp
   The passage now loses the attachment when every live quote points to a different chunk,
   has a mismatched version or document hash, or is ambiguous.
   A repeated quote is ambiguous if the document fits one prompt or the quote has no extraction window.
+  When two copies start in one chunk, context keeps the passage instead of citing only the first copy.
   The original passages remain available (#719).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial

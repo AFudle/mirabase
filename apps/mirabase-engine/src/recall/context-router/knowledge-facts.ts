@@ -59,18 +59,20 @@ export type KnowledgeFactReader = (facts: readonly { readonly factId: string; re
 /** What the pack shows of a knowledge item beside its quote: the fact and its source counts. */
 export type KnowledgeMark = { readonly factId: string; readonly files: number; readonly independent: number }
 
-/** Byte range of `quote` inside the chunk's range of the version text, or undefined when it is not there verbatim. */
-function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; readonly end: number } | undefined {
+/** A unique verbatim range in this chunk, or undefined when it holds no complete copy. */
+function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; readonly end: number } | "repeated" | undefined {
   const content = hit.context?.content
   const from = hit.locator?.charStart
   const to = hit.locator?.charEnd
   if (content === undefined || from == null || to == null || to <= from) return undefined
   const trimmed = trimQuote(quote)
   if (trimmed === "") return undefined
-  const bytes = Buffer.from(content)
   const needle = Buffer.from(trimmed)
+  // A citation belongs to the chunk where it starts, even if its last bytes are in the next chunk.
+  const bytes = Buffer.from(content).subarray(0, to + needle.length - 1)
   const at = bytes.indexOf(needle, from)
   if (at < 0 || at + needle.length > to) return undefined
+  if (bytes.indexOf(needle, at + 1) >= 0) return "repeated"
   return { start: at, end: at + needle.length }
 }
 
@@ -357,7 +359,14 @@ export function knowledgeHits(input: {
     // first one alone, the item would drop the sentence that holds the rest of the statement, and the coverage test
     // below cannot see what a different wording hides (the question says 儿子, the text 孽子). So the item spans from
     // the first to the last of the fact's quotes that lie in this chunk. A quote elsewhere in the entry is not shown.
-    const located = fact.quotes.flatMap((quote) => { const range = quoteRange(hit, quote); return range === undefined ? [] : [range] })
+    // Two extraction windows can meet in one chunk. We know which chunk carries the fact, but have only
+    // the quote text here. Keep the passage if narrowing could select an earlier copy or drop a supporting quote.
+    const located = []
+    for (const quote of fact.quotes) {
+      const range = quoteRange(hit, quote)
+      if (range === "repeated") return hit
+      if (range !== undefined) located.push(range)
+    }
     if (located.length === 0 || hit.locator == null) return hit
     const start = Math.min(...located.map((range) => range.start))
     const end = Math.max(...located.map((range) => range.end))
