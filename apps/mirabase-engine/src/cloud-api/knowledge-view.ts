@@ -675,6 +675,8 @@ export type ItemsQuery = {
   readonly type: "fact" | "table" | "attention"
   /** Only semantic retrieval requires the current search support check. */
   readonly currentSupport?: boolean
+  /** At most one page of semantic hits whose passage versions need checking. */
+  readonly passageEntries?: readonly string[]
   readonly attention?: AttentionKind
   readonly q?: string
   readonly figures?: boolean
@@ -688,8 +690,8 @@ export type ItemsQuery = {
 export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spaceId: string, query: ItemsQuery): Promise<{
   readonly items: readonly KnowledgeItem[] | readonly FactGroup[]
   readonly capped: boolean
-  /** Published version at grouping, when this document was within the readable map. */
-  readonly documentVersion?: (entryId: string) => string | null | undefined
+  /** Published versions of the requested readable documents at grouping. */
+  readonly passageVersions?: ReadonlyMap<string, string | null>
 }> {
   switch (query.type) {
     case "fact": {
@@ -706,10 +708,16 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
       const sorted = query.sort === "recent"
         ? facts.toSorted((a, b) => b.latest.localeCompare(a.latest) || a.id.localeCompare(b.id))
         : facts.toSorted((a, b) => b.independent - a.independent || b.files - a.files || a.statement_key.localeCompare(b.statement_key))
-      return {
-        items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP,
-        documentVersion: (entryId) => docRows.find((row) => row.id === entryId)?.current_version_id,
+      const passageVersions = new Map<string, string | null>()
+      if (query.passageEntries?.length) {
+        // A capped map can omit a readable hit. Check those ids in one bounded read.
+        const wanted = new Set(query.passageEntries)
+        for (const row of docRows) if (wanted.delete(row.id)) passageVersions.set(row.id, row.current_version_id)
+        if (docRows.length > KNOWLEDGE_COUNT_CAP && wanted.size > 0) {
+          for (const row of await readDocs(engine, auth, spaceId, [...wanted])) passageVersions.set(row.id, row.current_version_id)
+        }
       }
+      return { items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP, passageVersions }
     }
     case "table": {
       const sheets = await readSheets(engine, auth, spaceId)

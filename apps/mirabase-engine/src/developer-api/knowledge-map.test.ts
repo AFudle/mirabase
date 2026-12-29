@@ -553,6 +553,28 @@ describe("agents", () => {
     expect(fresh.quote).toBe(next)
   })
 
+  test("mixed search does not fall back to a deleted file after its fact disappears", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const path = "/plan.md"
+    const date = "The launch is on March 3"
+    await write(at, path, "The launch has been scheduled.\n" + date)
+    const search = async () => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "March 3",
+    }))["data"] as FactItem[]
+    expect(factByText(await search(), date)).toMatchObject({ status: "confirmed" })
+    const list = knowledge.listKnowledgeItems
+    const grouping = vi.spyOn(knowledge, "listKnowledgeItems").mockImplementationOnce(async (...args) => {
+      expect((await send(at, "DELETE", `${SPACE}/files?path=${encodeURIComponent(path)}`)).status).toBeLessThan(300)
+      return list(...args)
+    })
+    try {
+      expect(await search()).toEqual([])
+      expect(grouping).toHaveBeenCalledOnce()
+    } finally {
+      grouping.mockRestore()
+    }
+  })
+
   test("semantic facts exclude a candidate that repeats a confirmed statement", async () => {
     const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
     const writer = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] }) }

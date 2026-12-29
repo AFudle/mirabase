@@ -8,7 +8,7 @@ import { scopeEngine } from "../../access/tenant-scope.js"
 import type { Engine } from "../../engine.js"
 import { EngineError } from "../../engine-error.js"
 import { parseCloudInput, type CloudHonoEnv } from "../http.js"
-import { listKnowledgeItems, readKnowledgeTables, withFactDetails, type FactGroup, type KnowledgeItem } from "../knowledge-view.js"
+import { DOCUMENT_SOURCE_TYPES, listKnowledgeItems, readKnowledgeTables, withFactDetails, type FactGroup, type KnowledgeItem } from "../knowledge-view.js"
 import { noteRequestTrace } from "../request-logs/middleware.js"
 import { billableReadRetryKey, chargeAndReport } from "../request-charge.js"
 import { DeveloperSearchRequestSchema, DeveloperSearchResponseSchema } from "./developer-retrieval-contract.js"
@@ -73,7 +73,10 @@ export async function knowledgeSemanticItems(
   const wantFacts = input.types.includes("fact") && memories.length > 0
   const hitEntries = [...new Set(found.data.map((hit) => hit.entry_id))]
   const [listed, tables] = await Promise.all([
-    wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, { type: "fact", sort: "sources", currentSupport: true }) : undefined,
+    wantFacts ? listKnowledgeItems(engine, auth, input.spaceId, {
+      type: "fact", sort: "sources", currentSupport: true,
+      ...(input.types.includes("passage") ? { passageEntries: hitEntries } : {}),
+    }) : undefined,
     input.types.includes("table") || input.types.includes("passage") ? readKnowledgeTables(engine, auth, input.spaceId, hitEntries) : [],
   ])
   const groupOf = new Map<string, FactGroup>()
@@ -105,10 +108,10 @@ export async function knowledgeSemanticItems(
       continue
     }
     if (carried || !input.types.includes("passage")) continue
-    // A rewrite awaiting review can remove the group altogether. Do not fall back to the
-    // retrieved passage when the same authorized document read already saw another version.
-    const published = attached.length > 0 ? listed?.documentVersion?.(hit.entry_id) : undefined
-    if (published != null && published !== hit.version_id) continue
+    // A deletion or rewrite can remove the group altogether. Only fall back to the
+    // document passage if the authorized read at grouping still sees that version.
+    if (attached.length > 0 && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)
+      && listed?.passageVersions?.get(hit.entry_id) !== hit.version_id) continue
     const id = `passage:${hit.citation_id}`
     if (seen.has(id)) continue
     seen.add(id)
