@@ -78,6 +78,7 @@ Template for each release. Keep the headings in this order and leave out the emp
   if extraction reuses its memory ID for a different statement before the result is ready.
   Mixed searches no longer substitute the old passage for a missing fact when the file was
   deleted or an edit is waiting to publish.
+  Search no longer pairs a revised memory with an older passage or timestamp (#725).
   Review and historical reads remain available (#691, #712, #714).
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
   step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports

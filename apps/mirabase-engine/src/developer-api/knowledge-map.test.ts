@@ -9,6 +9,7 @@ import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, requestStatementsOf } from "../testing/round-trips.js"
 import { resolveDeveloperApiConfig } from "./config.js"
+import * as carried from "../recall/carried-facts.js"
 import * as statements from "../cloud-api/resources/search-memories.js"
 import * as knowledge from "../cloud-api/knowledge-view.js"
 import { mapRequestBudget } from "../cloud-api/mcp/developer-tools.js"
@@ -552,6 +553,46 @@ describe("agents", () => {
     const fresh = factByText(await search("April 8"), next)
     expect(fresh.memory_id).toBe(old.memory_id)
     expect(fresh.quote).toBe(next)
+  })
+
+  test("a completed edit cannot attach a rewritten fact to an earlier search hit", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const plan = (date: string) => write(at, "/plan.md", `The launch has been scheduled.\nThe launch is on ${date}`)
+    const search = async (query: string, onlyMemories: boolean) => {
+      type Fact = { id: string; text: string }
+      const result = await ok<{ data: { memory?: Fact }[]; memories?: Fact[] }>(await send(at, "POST", "/v2/retrieval/search", {
+        space_ids: [TREE_SPACE], query, include: ["memory"], ...(onlyMemories ? { output: "memories" } : {}),
+      }))
+      return onlyMemories ? result.memories?.[0] : result.data[0]?.memory
+    }
+    await plan("March 3")
+    // Save the actual batch readers for the March hits. Replay them after the worker commits, without
+    // making any of the three requests wait for an entire write and extraction inside its deadline.
+    const choose = vi.spyOn(statements, "searchMemoriesOf")
+    const attach = vi.spyOn(carried, "carriedFactMemories")
+    try {
+      const old = await search("March 3", true)
+      if (!old) throw new Error("expected a projected memory")
+      expect(old.text).toBe("The launch is on March 3")
+      const memory = choose.mock.calls[0]?.[0]
+      expect(await search("March 3", false)).toMatchObject({ id: old.id, text: old.text })
+      const passage = attach.mock.calls[0]?.[0]
+      const mixed = await ok<{ data: FactItem[] }>(await send(at, "GET", `${ITEMS}?query=March%203`))
+      expect(factByText(mixed.data, old.text).memory_id).toBe(old.id)
+      const alongside = choose.mock.calls[1]?.[0]
+      if (!memory || !passage || !alongside) throw new Error("expected all three search readers")
+      expect(memory.hits[0]?.factId).toBe(old.id)
+      expect(passage.hits[0]?.factId).toBe(old.id)
+      const readers = [memory, passage, alongside]
+      for (const reader of readers) expect((await reader.read([old.id])).get(old.id)?.text).toBe(old.text)
+      await plan("April 8")
+      expect(await search("April 8", true)).toMatchObject({ id: old.id, text: "The launch is on April 8" })
+      for (const reader of readers) expect.soft((await reader.read([old.id])).size).toBe(0)
+      expect(await search("March 3", true)).toBeUndefined()
+    } finally {
+      choose.mockRestore()
+      attach.mockRestore()
+    }
   })
 
   test.each([1, 2])("mixed search rechecks passages when all sources change between the two retrieval reads (%i sources)", async (count) => {

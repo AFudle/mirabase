@@ -180,6 +180,7 @@ type OutputRow = Omit<MemoryRow, "created_at" | "updated_at"> & {
   readonly updated_text: string
   /** Computed for current retrieval only. A readable revision can still end the previous value. */
   readonly supported?: boolean
+  readonly source_version_id?: string | null
   /** Only in the list of forgotten memories. */
   readonly forgotten_text?: string | null
   /** Only in the list of forgotten memories: the `reason` of its own `forgotten` row (`forgottenByOf`). */
@@ -400,7 +401,7 @@ function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput
       "e.memory_exclude = FALSE",
     ]),
   ]
-  const support = input.retrieval === undefined ? "" : `, ${fileSupportSql(input.retrieval)} AS supported`
+  const support = input.retrieval === undefined ? "" : `, ${fileSupportSql(input.retrieval)} AS supported, e.current_version_id AS source_version_id`
   const groupColumns = input.grouping === true ? `, ${entryCellSql("e")} AS cell, ${statementKeySql(statement)} AS statement_key` : ""
   // Before its closing a rejected fact was a candidate, a corrected candidate a candidate, a corrected fact confirmed.
   // Without a moment the statement is byte-identical to what it was before `as_of` existed, so the fragments carry
@@ -567,13 +568,20 @@ export type RoutedMemory = {
  * A public knowledge repository gets none, also not those distilled from a file it publishes: it serves the file.
  */
 export async function readConfirmedFactMemories(
-  engine: Engine, auth: AuthContext, factIds: readonly string[], asOf?: AsOf, retrieval?: Retrieval,
+  engine: Engine, auth: AuthContext, factIds: readonly string[], asOf?: AsOf,
+  retrieval?: "context" | { readonly searchVersions: ReadonlyMap<string, string> },
 ): Promise<ReadonlyMap<string, RoutedMemory>> {
   const ids = auth.published_files_only === true ? [] : [...new Set(factIds)]
   if (ids.length === 0) return new Map()
   const db = scopeEngine(engine, auth).db
-  const current = asOf === undefined ? retrieval : undefined
-  const rows = (await confirmedFactRows(db, auth, ids, asOf, current)).filter((row) => row.supported !== false)
+  // A completed edit can reuse a fact id. Its new wording must not accompany the old hit or its timestamps.
+  const check = asOf === undefined ? retrieval : undefined
+  const current = typeof check === "object" ? "search" : check
+  const rows = (await confirmedFactRows(db, auth, ids, asOf, current)).filter((row) => {
+    if (row.supported === false) return false
+    if (typeof check !== "object") return true
+    return row.entry_id !== null && row.source_version_id != null && check.searchVersions.get(row.entry_id) === row.source_version_id
+  })
   const revised = await revisionsOf(db, auth, rows.map((row) => row.id), asOf, current)
   // The type is the fact's as stored now, also on a read `asOf` an earlier time: it is not versioned.
   const typed = await readCustomFields(db, auth.tenant_id, rows.map((row) => row.id))
@@ -678,7 +686,7 @@ async function visibleFactRows(
   const params: unknown[] = []
   const at = memoryAsOf(params, asOf)
   const branch = factBranch(params, auth, { memoryIds: ids, at, retrieval })
-  const columns = retrieval === undefined ? OUTPUT_COLUMNS : `${OUTPUT_COLUMNS}, supported`
+  const columns = retrieval === undefined ? OUTPUT_COLUMNS : `${OUTPUT_COLUMNS}, supported, source_version_id`
   const ctes = asOfCtes(params, auth, at, { factIds: ids })
   return (await db.query<OutputRow>(
     `${ctes.length === 0 ? "" : `WITH ${ctes.join(",\n")} `}SELECT ${columns} FROM (${branch}) AS memory WHERE text IS NOT NULL AND ${status}`, params,
