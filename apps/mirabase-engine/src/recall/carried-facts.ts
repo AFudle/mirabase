@@ -152,6 +152,9 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
  * Check the selected (chunk, fact) pairs together. Keep the passage itself, and keep the attachment
  * if any live source can still support it here. A split quote belongs to the chunk where it begins.
  *
+ * A known version or document hash mismatch rules out the stored location, even if the
+ * version ID was restored. Leave legacy rows with insufficient metadata undecided.
+ *
  * A window can be the whole document. Earlier extractors labelled the first of two occurrences in
  * that window as located. In a document that fits one prompt, a repeated quote is ambiguous even
  * with that label. Bound this check by three UTF-8 bytes per UTF-16 unit and count supplementary
@@ -191,7 +194,7 @@ export async function excludedAttachments(
      SELECT s.chunk_id, s.fact_id
        FROM sources s LEFT JOIN repeated r USING (document_id, quote, unlocated)
       GROUP BY s.chunk_id, s.fact_id
-     HAVING bool_and((s.verified AND (s.elsewhere OR r.document_id IS NOT NULL)) IS TRUE)`,
+     HAVING bool_and(s.verified IS NOT NULL AND (NOT s.verified OR s.elsewhere OR r.document_id IS NOT NULL))`,
     [engine.tenant, pairs.map((p) => p.chunkId), pairs.map((p) => p.factId), DISTILL_WINDOW_MAX_CHARS],
   )
   for (const { chunk_id, fact_id } of rows) {

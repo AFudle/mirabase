@@ -119,6 +119,7 @@ describe("knowledge items in the context pack", () => {
   test.each([
     ["Monday", 118, "window"], ["Friday", 118, "window"], ["Monday", 46, "window"], ["Friday", 46, "window"],
     ["Monday", 48, "window"], ["Monday", 47, "unlocated"], ["Friday", 47, "unlocated"], ["Monday", 47, "first_match"],
+    ["Monday", 118, "previous document"],
   ] as const)("the approved decision stays off the %s archive (%i lines apart, %s)", async (archived, lines, location) => {
     const quote = "The release is on Monday."
     const statement = "The approved release is on Monday."
@@ -142,8 +143,19 @@ describe("knowledge items in the context pack", () => {
     }
     const appendix = location === "window" ? "" : "\n\n# Appendix\n\n" + "More details for the team are available in the printed handbook.\n".repeat(100)
     const entry = await write(at, "/decisions/release.md", prefix + quote + appendix)
-    const ambiguous = lines !== 118 && archived === "Monday"
-    if (location !== "window") {
+    const ambiguous = (lines !== 118 && archived === "Monday") || location === "previous document"
+    if (location === "previous document") {
+      // A quick revert can leave the right version ID with the archive position and hash of the intervening text.
+      const start = Buffer.byteLength(prefix.slice(0, prefix.indexOf(quote)))
+      const previous = prefix.slice(0, prefix.indexOf(quote)) + quote
+      const proof = await at.fixture.admin.query(
+        `UPDATE memory_provenance SET span_method = 'first_match', byte_start = $2, byte_end = $3,
+            document_hash = encode(sha256(convert_to($4, 'UTF8')), 'hex')
+          WHERE entry_id = $1 AND memory_kind = 'fact' AND state = 'live' RETURNING byte_start`,
+        [entry, start, start + Buffer.byteLength(quote), previous],
+      )
+      expect(proof.rows).toEqual([{ byte_start: start }])
+    } else if (location !== "window") {
       // Simulate live evidence with no location or only the first match in the file after an edit.
       const start = location === "unlocated" ? null : Buffer.byteLength(prefix.slice(0, prefix.indexOf(quote)))
       const proof = await at.fixture.admin.query(
@@ -225,6 +237,20 @@ describe("knowledge items in the context pack", () => {
     const input = { query: "Archived plan", limit: 1, space_ids: [TREE_SPACE], output: "memories" }
     const result = await ok<{ memories: Memory[] }>(await send(at, "POST", "/v2/retrieval/search", input))
     expect(result.memories).toEqual([])
+
+    // If the date's range belongs to an older document, the valid sign-off still supports only the approved passage.
+    const outdated = await at.fixture.admin.query(
+      `UPDATE memory_provenance p SET document_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')
+         FROM observations o WHERE o.tenant = p.tenant AND o.id = p.observation_id AND o.quote = $2
+          AND p.entry_id = $1 AND p.memory_kind = 'fact' AND p.state = 'live' RETURNING o.quote`,
+      [entry, date, text],
+    )
+    expect(outdated.rows).toEqual([{ quote: date }])
+    const again = await pack(at, `When is the release according to ${path}?`, { budget_tokens: 8_000 })
+    const archived = again.items.find((item) => item.text.includes("Archived plan"))
+    expect(archived?.text).toContain(date)
+    expect(archived?.memory).toBeUndefined()
+    expect(again.items.find((item) => item.text.includes(signoff))?.memory?.text).toBe(statement)
   })
 
   test("off, or without the knowledge map: the pack is the passage as before, and on costs fewer tokens", async () => {

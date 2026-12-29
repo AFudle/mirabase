@@ -57,7 +57,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 ### Fixed
 
 - Search, context and answer could attach an approved decision to an archived copy of its source sentence.
-  The passage now loses the attachment when every live quote points to a different chunk or is ambiguous.
+  The passage now loses the attachment when every live quote points to a different chunk,
+  has a mismatched version or document hash, or is ambiguous.
   A repeated quote is ambiguous if the document fits one prompt or the quote has no extraction window.
   The original passages remain available (#719).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
