@@ -120,9 +120,7 @@ export type ExtractionState = "extracted" | "pending" | "failed" | "skipped" | "
  * One statement: the documents of a Space the caller can read, with what the map, the attention list and the folding
  * need. At most `KNOWLEDGE_COUNT_CAP + 1` rows, so counts are exact up to the cap.
  */
-async function readDocs(
-  engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[], mode: "map" | "fallback" = "map",
-): Promise<readonly DocRow[]> {
+async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[]): Promise<readonly DocRow[]> {
   const params: unknown[] = []
   const scope = entryVisibility(params, auth)
   const clauses = [
@@ -130,7 +128,6 @@ async function readDocs(
     `e.source_type = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])`, "e.memory_kind IS NULL",
     `node.root_key IS DISTINCT FROM $${params.push(SYSTEM_ROOT_KEY)}`, `NOT ${entryIsTaskRecordSql("e")}`,
     ...(entryIds === undefined ? [] : [`e.id = ANY($${params.push([...entryIds])}::text[])`]),
-    ...(mode === "fallback" ? [`(e.source_type <> 'file' OR ${publishedSearchVersionSql})`] : []),
   ]
   const tenant = `$${params.push(auth.tenant_id)}`
   // Every per-document lookup is a correlated subquery or a LATERAL with an aggregate or a LIMIT, never a plain join:
@@ -1095,7 +1092,18 @@ export async function readFallbackVersions(
   engine: Engine, auth: AuthContext, spaceId: string, entryIds: ReadonlySet<string>,
 ): Promise<ReadonlyMap<string, string | null>> {
   if (entryIds.size === 0) return new Map()
-  const docs = await readDocs(engine, auth, spaceId, [...entryIds], "fallback")
+  // A passage can be searchable without belonging on the knowledge map (for example a task record).
+  // Recheck visibility and publication for just the returned documents, without computing map metadata.
+  const params: unknown[] = []
+  const scope = entryVisibility(params, auth)
+  const docs = await boundedQuery<{ id: string; current_version_id: string | null }>(engine, auth,
+    `SELECT e.id, e.current_version_id ${scope.from}
+      WHERE ${scope.where.join(" AND ")} AND NOT e.deleted AND e.collection_id = $${params.push(spaceId)}
+        AND e.id = ANY($${params.push([...entryIds])}::text[]) AND e.memory_kind IS NULL
+        AND e.source_type = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])
+        AND (e.source_type <> 'file' OR ${publishedSearchVersionSql})`,
+    params,
+  )
   return new Map(docs.map((doc) => [doc.id, doc.current_version_id]))
 }
 

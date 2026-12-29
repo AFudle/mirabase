@@ -595,6 +595,74 @@ describe("agents", () => {
     }
   })
 
+  test.each(["on", "off"])("mixed search skips an old passage when the edit predates both memory reads (evidence %s)", async (evidence) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: evidence })
+    const head = "The launch has been scheduled.\n"
+    const old = "The launch is on March 3"
+    const revised = "The launch is on April 8"
+    const entry = await write(at, "/plan.md", head + old)
+    const search = async (query: string) => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query,
+    }))["data"] as FactItem[]
+    const first = factByText(await search("March 3"), old)
+    const edit = await ok<{ version_id: string }>(await at.app.request(`${SPACE}/files?path=/plan.md`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }), body: head + revised,
+    }))
+    expect(await search("March 3")).toEqual([])
+    // A matching new passage can already be found before its facts have been extracted.
+    expect(await search("launch")).toEqual([
+      expect.objectContaining({ type: "passage", entry_id: entry, version_id: edit.version_id, text: expect.stringContaining(revised) }),
+    ])
+    await processUntilIdle(at.fixture.engine)
+    expect(factByText(await search("April 8"), revised).memory_id).toBe(first.memory_id)
+  })
+
+  test("mixed search keeps a current task passage outside the knowledge map", async () => {
+    const at = await open(ON)
+    const path = "/team/.mirabase/tasks/2026-12/task_0123456789abcdef09000417.md"
+    const file = await ok<{ version_id: string }>(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(path)}&memory_exclude=true`, {
+      method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+      body: "# Task\n\nThe hidden step count is 9000417.\n",
+    }), 201)
+    await processUntilIdle(at.fixture.engine)
+    const result = await called(at, "mira.knowledge.search", { space_id: TREE_SPACE, query: "9000417" })
+    expect(result["data"]).toEqual([expect.objectContaining({ type: "passage", path, version_id: file.version_id })])
+  })
+
+  test("mixed search checks a lexical passage even if publication removes every link to the fact", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "off" })
+    const head = "Cobalt briefing.\nThe launch has been scheduled.\n"
+    const date = "The launch is on March 3"
+    const entry = await write(at, "/plan.md", head + date)
+    const search = async () => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query: "Cobalt briefing",
+    }))["data"] as FactItem[]
+    expect(factByText(await search(), date).memory_id).toBeDefined()
+
+    // Let the lexical passage through without a selected fact. Publish outside the search deadline,
+    // then replay the real memory read to check that the old chunk no longer carries the date.
+    const read = statements.searchMemoriesOf
+    const second = vi.spyOn(statements, "searchMemoriesOf").mockResolvedValueOnce([])
+    const tables = knowledge.readKnowledgeTables
+    const published = vi.spyOn(knowledge, "readKnowledgeTables").mockImplementationOnce(async (...args) => {
+      expect(await write(at, "/plan.md", head + "The launch is on April 8")).toBe(entry)
+      return tables(...args)
+    })
+    try {
+      const hits = await search()
+      expect(published).toHaveBeenCalledOnce()
+      const input = second.mock.calls[0]?.[0]
+      if (!input) throw new Error("expected the memory lookup")
+      expect(input.hits).toHaveLength(1)
+      expect(input.hits[0]?.factId).toBeUndefined()
+      expect(await read(input)).toEqual([])
+      expect(hits).toEqual([])
+    } finally {
+      published.mockRestore()
+      second.mockRestore()
+    }
+  })
+
   test.each([1, 2])("mixed search rechecks passages when all sources change between the two retrieval reads (%i sources)", async (count) => {
     const paths = ["/plan.md", "/calendar.md"].slice(0, count)
     const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })

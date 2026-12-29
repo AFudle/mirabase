@@ -76,8 +76,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   Context packs and semantic knowledge searches stop counting the edited file as independent
   support for the old statement. Semantic searches count only confirmed facts and drop a hit
   if extraction reuses its memory ID for a different statement before the result is ready.
-  Mixed searches no longer substitute the old passage for a missing fact when the file was
-  deleted or an edit is waiting to publish.
+  Mixed searches no longer substitute the old indexed passage for a missing fact when the file was
+  deleted, an edit is pending or a new version was published during the search.
   Search no longer pairs a revised memory with an older passage or timestamp (#725).
   Review and historical reads remain available (#691, #712, #714).
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered

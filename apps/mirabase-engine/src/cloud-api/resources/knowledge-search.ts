@@ -55,12 +55,10 @@ export async function knowledgeSemanticItems(
   const retryKey = billableReadRetryKey(context, auth, "search", raw)
   const lease = await waitForDeveloperRetrievalLease(engine.env, auth, context.req.raw.signal, context.get("developerPlanLimits"))
   let found: ReturnType<typeof DeveloperSearchResponseSchema.parse>
-  // Record documents before equal statements collapse to one source and the result limit applies.
-  const memorySources = new Set<string>()
   try {
     const { response } = await runSearch({
       engine: scopeEngine(engine, auth), auth, input: search, path: undefined, lease, startedAtMs: Date.now(),
-      signal: context.req.raw.signal, onMemorySource: (entryId) => memorySources.add(entryId),
+      signal: context.req.raw.signal, memoriesAlongside: true,
     })
     found = DeveloperSearchResponseSchema.parse(response)
   } catch (error) {
@@ -111,10 +109,11 @@ export async function knowledgeSemanticItems(
       continue
     }
     if (carried || !input.types.includes("passage")) continue
-    // A passage can carry a fact before an edit removes it from the separate memory list.
-    // Recheck the document even when the second read found no memories to group.
-    if (includeFacts && (hit.memory !== undefined || memorySources.has(hit.entry_id))
-      && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) fallbacks.add(hit.entry_id)
+    // A lexical hit can lose every link to its facts if an edit publishes during retrieval.
+    // Recheck indexed passages independently. Fresh replacements have their own check in runSearch.
+    if (includeFacts && hit.freshness === undefined && DOCUMENT_SOURCE_TYPES.some((type) => type === hit.source_type)) {
+      fallbacks.add(hit.entry_id)
+    }
     const id = `passage:${hit.citation_id}`
     if (seen.has(id)) continue
     seen.add(id)
