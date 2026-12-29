@@ -14,6 +14,7 @@
 import { SOURCE_QUOTE_WHITESPACE } from "@mirabase/evidence"
 import { lexicalQuery } from "@mirabase/lexical"
 
+import { DISTILL_WINDOW_MAX_CHARS } from "../consolidation/entry-distill-windows.js"
 import type { Engine } from "../engine.js"
 import { documentHashSql } from "../memory/provenance.js"
 import { provenanceChunkJoinSql } from "../memory/provenance-chunks.js"
@@ -103,8 +104,9 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
   readonly engine: Engine
   readonly query: string
   readonly hits: readonly CarriedHit[]
-  /** For a current context pack, respect the occurrence recorded at extraction. */
+  /** Check current passages against their source windows. Do not apply to historical reads. */
   readonly checkWindows?: boolean
+  readonly onExcluded?: (chunkId: string, ids: ReadonlySet<string>) => void
   readonly read: (factIds: readonly string[]) => Promise<ReadonlyMap<string, M>>
 }): Promise<ReadonlyMap<string, M>> {
   if (input.hits.length === 0) return new Map()
@@ -136,26 +138,55 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
     if (overlap(terms, best.text) > 0 || replaced(best) > 0) chosen.set(hit.chunkId, best)
   }
   if (input.checkWindows && chosen.size > 0) {
-    // A projection and a lexical hit can both find an identical sentence in another section.
-    // Only veto an attachment when every live quote in this document has a known window elsewhere.
-    // A split quote belongs to the chunk containing its first byte. A second supporting quote can keep the attachment.
-    const excluded = await input.engine.db.query<{ chunk_id: string }>(
-      `SELECT hit.chunk_id
-         FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
-         JOIN chunks c ON c.id = hit.chunk_id
-         JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id
-         JOIN documents d ON d.id = c.document_id AND d.version_id = c.version_id
-         JOIN memory_provenance p ON p.tenant = e.tenant AND p.memory_kind = 'fact' AND p.memory_id = hit.fact_id
-          AND p.entry_id = e.id AND p.origin = 'source' AND p.state = 'live'
-        GROUP BY hit.chunk_id
-       HAVING bool_and((p.span_method = 'window' AND p.byte_start IS NOT NULL AND p.version_id = c.version_id
-                   AND p.document_hash = ${documentHashSql("d")}
-                   AND NOT (${provenanceChunkJoinSql("c", "p")})) IS TRUE)`,
-      [input.engine.tenant, [...chosen.keys()], [...chosen.values()].map((memory) => memory.id)],
-    )
-    for (const row of excluded.rows) chosen.delete(row.chunk_id)
+    const excluded = await excludedAttachments(input.engine, [...chosen].map(([chunkId, memory]) => ({ chunkId, factId: memory.id })))
+    for (const [chunkId, ids] of excluded) {
+      chosen.delete(chunkId)
+      input.onExcluded?.(chunkId, ids)
+    }
   }
   return chosen
+}
+
+/**
+ * An identical sentence can bring back another section's decision through either projection or text.
+ * Check the selected (chunk, fact) pairs together. Keep the passage itself, and keep the attachment
+ * if any live source can still support it here. A split quote belongs to the chunk where it begins.
+ *
+ * A window can be the whole document. Earlier extractors labelled the first of two occurrences in
+ * that window as located. Withhold this attachment in a document that fits one prompt. Check for a
+ * second hit starting one character later to include overlaps. Bound the scan by three UTF-8 bytes
+ * per UTF-16 unit, then count supplementary characters twice, as the window planner does.
+ */
+export async function excludedAttachments(
+  engine: Engine, pairs: readonly { readonly chunkId: string; readonly factId: string }[],
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const excluded = new Map<string, Set<string>>()
+  if (pairs.length === 0) return excluded
+  const { rows } = await engine.db.query<CarriedRow>(
+    `SELECT hit.chunk_id, hit.fact_id
+       FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
+       JOIN chunks c ON c.id = hit.chunk_id
+       JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id
+       JOIN documents d ON d.id = c.document_id AND d.version_id = c.version_id
+       JOIN memory_provenance p ON p.tenant = e.tenant AND p.memory_kind = 'fact' AND p.memory_id = hit.fact_id
+        AND p.entry_id = e.id AND p.origin = 'source' AND p.state = 'live'
+       LEFT JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id AND o.entry_id = p.entry_id AND o.quote_hash = p.quote_hash
+      GROUP BY hit.chunk_id, hit.fact_id
+     HAVING bool_and((p.version_id = c.version_id AND p.document_hash = ${documentHashSql("d")} AND (
+       (p.span_method = 'window' AND p.byte_start IS NOT NULL AND NOT (${provenanceChunkJoinSql("c", "p")}))
+       OR CASE WHEN octet_length(d.content) <= 3 * $4::int AND o.quote <> ''
+               THEN strpos(substr(d.content, strpos(d.content, o.quote) + 1), o.quote) > 0
+                AND length(regexp_replace(d.content, '[\\U00010000-\\U0010FFFF]', 'xx', 'g')) <= $4
+               ELSE FALSE END
+     )) IS TRUE)`,
+    [engine.tenant, pairs.map((p) => p.chunkId), pairs.map((p) => p.factId), DISTILL_WINDOW_MAX_CHARS],
+  )
+  for (const { chunk_id, fact_id } of rows) {
+    const ids = excluded.get(chunk_id) ?? new Set<string>()
+    ids.add(fact_id)
+    excluded.set(chunk_id, ids)
+  }
+  return excluded
 }
 
 /**

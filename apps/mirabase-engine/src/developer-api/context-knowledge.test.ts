@@ -116,7 +116,9 @@ describe("knowledge items in the context pack", () => {
     expect(await read.text()).toContain(item?.text ?? "-")
   })
 
-  test.each(["Monday", "Friday"])("the approved decision stays off a separate archive passage announcing %s", async (archived) => {
+  test.each([
+    ["Monday", 118], ["Friday", 118], ["Monday", 46], ["Friday", 46], ["Monday", 48],
+  ] as const)("the approved decision stays off the %s archive (%i lines apart)", async (archived, lines) => {
     const quote = "The release is on Monday."
     const statement = "The approved release is on Monday."
     const at = await open(ON, {
@@ -130,20 +132,44 @@ describe("knowledge items in the context pack", () => {
         return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
       },
     })
-    // Keep the two sentences in different extraction windows. Only the second supports the decision.
-    const prefix = `# Archived plan 📝\n\nThe release is on ${archived}.\n\n` +
-      "Background for the release team with neutral observations.\n".repeat(118) + "\n# Approved plan ✅\n\n"
+    // The long case spans prompts. Both shorter files fit a single prompt, even with over 6,000 UTF-8 bytes.
+    const line = lines === 48 ? "记录发布团队的背景资料，不涉及具体时间。".repeat(3) : "Background for the release team with neutral observations."
+    const prefix = `# Archived plan 📝\n\nThe release is on ${archived}.\n\n` + (line + "\n").repeat(lines) + "\n# Approved plan ✅\n\n"
+    if (lines === 48) {
+      expect(Buffer.byteLength(prefix)).toBeGreaterThan(6_000)
+      expect((prefix + quote).length).toBeLessThan(6_000)
+    }
     const entry = await write(at, "/decisions/release.md", prefix + quote)
     const proof = await at.fixture.admin.query<{ byte_start: number; span_method: string }>(
       "SELECT byte_start, span_method FROM memory_provenance WHERE entry_id = $1 AND memory_kind = 'fact'", [entry],
     )
-    expect(proof.rows).toEqual([{ byte_start: Buffer.byteLength(prefix), span_method: "window" }])
-    const { items } = await pack(at, "When is the release according to /decisions/release.md?", { space_ids: [TREE_SPACE] })
-    const archive = items.find((item) => item.text.includes("Archived plan"))
-    expect(archive?.text).toContain(`The release is on ${archived}.`)
-    expect(archive?.text).not.toContain("Approved plan")
-    expect(items.find((item) => item.text.includes("Approved plan"))?.memory?.text).toBe(statement)
-    expect(archive?.memory).toBeUndefined()
+    const ambiguous = lines !== 118 && archived === "Monday"
+    if (!ambiguous) expect(proof.rows).toEqual([{ byte_start: Buffer.byteLength(prefix), span_method: "window" }])
+    const expected = ambiguous ? undefined : statement
+    for (const task of ["When is the release according to /decisions/release.md?", "Archived plan approved plan"]) {
+      // Allow enough tokens for both CJK passages so the assertion also checks the second copy.
+      const { items } = await pack(at, task, { space_ids: [TREE_SPACE], ...(lines === 48 ? { budget_tokens: 8_000 } : {}) })
+      const archive = items.find((item) => item.text.includes("Archived plan"))
+      expect.soft(archive?.text).toContain(`The release is on ${archived}.`)
+      expect.soft(archive?.text).not.toContain("Approved plan")
+      expect.soft(archive?.memory).toBeUndefined()
+      // Knowledge narrowing can reduce the approved passage to just its quote.
+      const approved = items.find((item) => item.text.includes("Approved plan") || item.text === quote)
+      expect.soft(approved, JSON.stringify({ task, passages: items.map((item) => item.text.slice(0, 64)) })).toBeDefined()
+      expect.soft(approved?.memory?.text).toBe(expected)
+    }
+
+    // Limit retrieval to a single passage. Neither output should transfer a decision to the archive.
+    for (const query of ["Archived plan", "Approved plan"]) {
+      const input = { query, limit: 1, space_ids: [TREE_SPACE] }
+      const search = (options: { output?: "memories" } = {}) => send(at, "POST", "/v2/retrieval/search", { ...input, ...options })
+      const { data } = await ok<{ data: Item[] }>(await search())
+      expect.soft(data[0]?.text).toContain(query)
+      const memory = query === "Approved plan" ? expected : undefined
+      expect.soft(data[0]?.memory?.text).toBe(memory)
+      const { memories } = await ok<{ memories: Memory[] }>(await search({ output: "memories" }))
+      expect.soft(memories.map((item) => item.text)).toEqual(memory === undefined ? [] : [memory])
+    }
   })
 
   test("off, or without the knowledge map: the pack is the passage as before, and on costs fewer tokens", async () => {

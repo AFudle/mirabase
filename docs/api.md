@@ -85,7 +85,7 @@ The three retrieval calls name their input differently: `POST /v2/retrieval/sear
 
 When a context task names an absolute file path such as `/a/README.md`, only that path in the selected Spaces gets the named-file boost. A bare `README.md` can match several directories. Other retrieval sources can still return relevant passages. Use the request scope and key permissions to limit access.
 
-If the same sentence occurs in an archive and an approved plan, both passages may be relevant. In current context and answer packs, a passage loses its attached memory when all the live source quotes in that file have verified extraction windows in other chunks. A quote across a chunk boundary belongs to the chunk where it starts. This check cannot distinguish two occurrences in the same chunk. Historical requests keep their previous behavior.
+If the same sentence occurs in an archive and an approved plan, both passages may be relevant. Current search, context and answer check where the live quotes for a memory occur before attaching it to a passage. A verified extraction window in another chunk cannot support this passage. A quote that starts in this chunk can support it even if it crosses the boundary. If the whole document fits one extraction prompt and a quote occurs more than once, that quote cannot establish which passage supports the decision. Without another supporting quote, the passages remain available without the attachment. This check does not resolve every repeated quote within a longer file or determine whether an approval was later withdrawn. Historical requests keep their previous behavior.
 
 ### What a search returns, and what an answer can be
 

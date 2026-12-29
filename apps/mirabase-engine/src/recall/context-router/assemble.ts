@@ -274,6 +274,8 @@ export type AssembleInput = {
    * in this map get a `memory` on their item; when omitted, items are unchanged.
    */
   readonly factMemories?: ReadonlyMap<string, RoutedFactMemory>
+  /** A repeated first sentence must not put an excluded memory back on a passage. */
+  readonly excludedFacts?: ReadonlyMap<string, ReadonlySet<string>>
   /**
    * Carried memories that are no longer current (`valid_to` has passed, for example a later value of the same
    * attribute). The item is still given, with a `stale` flag. This module has no clock, so the caller decides what has
@@ -753,12 +755,13 @@ function routedItemOf(
   const change = source === "changes" ? input.changes.get(item.entry_id) : undefined
   const origin = originOf(item)
   const mode = input.itemOrigin ?? "off"
+  const fromItem = (fact: FactPassage): boolean => fact.chunkIds.some((id) => origin?.chunkIds.includes(id))
   const fact = chooseByOrigin(
     mode,
     "fact_memory",
-    () => facts.find((fact) => fact.entryId === item.entry_id && fact.versionId === item.version_id && item.text.includes(fact.sentence)),
-    origin === undefined ? undefined : () => facts.find((fact) => fact.entryId === item.entry_id && fact.versionId === item.version_id
-      && fact.chunkIds.some((id) => origin.chunkIds.includes(id))),
+    () => facts.find((fact) => fact.entryId === item.entry_id && fact.versionId === item.version_id && item.text.includes(fact.sentence)
+      && (fromItem(fact) || !origin?.chunkIds.some((id) => input.excludedFacts?.get(id)?.has(fact.memory.id)))),
+    origin === undefined ? undefined : () => facts.find((fact) => fact.entryId === item.entry_id && fact.versionId === item.version_id && fromItem(fact)),
     (a, b) => a?.memory.id === b?.memory.id,
   )
   const memory = fact?.memory
