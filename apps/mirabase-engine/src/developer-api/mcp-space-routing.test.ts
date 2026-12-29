@@ -94,6 +94,45 @@ describe("receipts", () => {
   })
 })
 
+test("an agent's proposed date stays out of the handoff until the reviewer approves it", async () => {
+  const principal = "principal-scheduler"
+  await fixture.admin.query(
+    "INSERT INTO principals (id, tenant, roles, capabilities) VALUES ($1, 'tenant-acme', ARRAY['agent'], ARRAY['knowledge:read', 'knowledge:write'])",
+    [principal],
+  )
+  await fixture.admin.query(
+    "INSERT INTO space_acl (tenant, space_id, principal_id, role, write_mode) VALUES ('tenant-acme', $1, $2, 'editor', 'proposal')",
+    [TREE_SPACE, principal],
+  )
+  const agent = await fixture.seedKey({ principalId: principal, capabilities: ["knowledge:read", "knowledge:write"], allowedSpaceIds: [TREE_SPACE] })
+  const path = "/decisions/release.md"
+  const friday = "## Approved\nThe release is on Friday."
+  const monday = "## Approved\nThe release is on Monday."
+  const target = { space_id: TREE_SPACE, path }
+  const original = await call("/mcp/full", "mira.files.write", { ...target, content: friday, create_only: true })
+  expect(original.isError).toBe(false)
+  const { entry, version_id } = JSON.parse(original.content[0]?.text ?? "") as { entry: { id: string }; version_id: string }
+  const saved = await call("/mcp/lean", "mira_save", { space: TREE_SPACE, kind: "file", path, content: monday, if_match: version_id }, agent.token)
+  expect(saved.isError).toBe(false)
+  expect(saved.structuredContent).toMatchObject({ saved_as: "proposal", space_id: TREE_SPACE, path, entry_id: entry.id, proposal_id: expect.any(String) })
+  expect(saved.structuredContent).not.toHaveProperty("version_id")
+
+  const check = async (version: string, text: string) => {
+    const current = await call("/mcp/full", "mira.files.read", target)
+    expect(current.isError).toBe(false)
+    expect(JSON.parse(current.content[0]?.text ?? "")).toMatchObject({ entry_id: entry.id, version_id: version, text })
+    const own = await call("/mcp/lean", "mira_read", { space: TREE_SPACE, ref: path }, agent.token)
+    expect(own.structuredContent).toMatchObject({ path, version_id: version, text, truncated: false })
+  }
+  await check(version_id, friday)
+  const reviewed = await call("/mcp/full", "mira.proposals.review", { proposal_id: saved.structuredContent?.["proposal_id"], decision: "approve" })
+  expect(reviewed.isError, reviewed.content[0]?.text).toBe(false)
+  const approved = (JSON.parse(reviewed.content[0]?.text ?? "") as { approved_version_id: string }).approved_version_id
+  expect(approved).toEqual(expect.any(String))
+  expect(approved).not.toBe(version_id)
+  await check(approved, monday)
+})
+
 test("a decision shared across lean and full MCP tools survives a stale save and stays inside its Space", async () => {
   await fixture.admin.query(
     `INSERT INTO principals (id, tenant, roles, capabilities)
