@@ -196,28 +196,42 @@ export type FactGrounding = {
   readonly quoted: boolean
 }
 
+// After spacing, a line break before a final full stop is one space.
+const FINAL_STOP = / ?[.。]$/u
+
 /** No match is different from finding the quote only inside another number. */
 function partialMatch(text: string, quote: string): boolean | undefined {
   // Prefer the full quote. Stripping a real period could turn "launch." into a match for "launchpad".
   if (text.includes(quote)) return quoteIndex(text, quote, true) < 0
-  const bare = quote.replace(/[.。]$/u, "")
-  if (bare !== quote && text.includes(bare)) return quoteIndex(text, bare, true) < 0
-  return undefined
+  const bare = quote.replace(FINAL_STOP, "")
+  if (bare === quote) return undefined
+  const stop = quote.slice(-1)
+  const prefix = quote.slice(0, -1)
+  const alternate = (prefix === bare ? bare + " " : bare) + stop
+  if (text.includes(alternate)) return quoteIndex(text, alternate, true) < 0
+  // A space that was in the quote can still distinguish a word from its prefix.
+  if (prefix !== bare && text.includes(prefix)) return quoteIndex(text, prefix, true) < 0
+  return text.includes(bare) ? quoteIndex(text, bare, true) < 0 : undefined
 }
 
 /**
- * When the extractor copies its only quote as the statement, word overlap cannot justify a different number.
- * "March 3" can share every content word with "March 30". Wrapping either date across lines does not change its value.
+ * Word overlap cannot justify copying "March 3" from "March 30", even if the extractor cites that fragment
+ * repeatedly. Leave a different statement or any independent quote to the ordinary grounding checks.
  */
 function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolean {
-  const raw = fact.sources?.length === 1 ? fact.sources[0]?.quote : undefined
-  if (raw === undefined) return false
-  const quote = spaced(raw.trim())
-  if (!/^[0-9]|[0-9][.。]?$/u.test(quote)) return false
-  const lower = quote.toLowerCase()
-  const statement = spaced(fact.statement.trim()).toLowerCase().replace(/[.。]$/u, "")
-  if (statement !== lower && statement !== lower.replace(/[.。]$/u, "")) return false
-  return source.partialNumber(quote, lower)
+  const sources = fact.sources
+  if (!sources?.length) return false
+  let statement: string | undefined
+  return sources.every(({ quote: raw }) => {
+    if (raw === undefined) return false
+    const quote = spaced(raw.trim())
+    const bare = quote.replace(FINAL_STOP, "")
+    if (!/^[0-9]|[0-9]$/u.test(bare)) return false
+    const lower = quote.toLowerCase()
+    statement ??= spaced(fact.statement.trim()).toLowerCase().replace(FINAL_STOP, "")
+    if (statement !== lower && statement !== bare.toLowerCase()) return false
+    return source.partialNumber(quote, lower)
+  })
 }
 
 function judge(source: SourceIndex, fact: MemoryFactInput, translated = false): FactGrounding {

@@ -136,7 +136,7 @@ describe("quoted facts from the developer API suites", () => {
   })
 })
 
-describe("a statement copied from a single quote", () => {
+describe("a statement copied from its quotes", () => {
   test.each([
     ["The launch is on March 3", "The launch is on March 30."],
     ["3 tickets remain", "13 tickets remain."],
@@ -164,6 +164,9 @@ describe("a statement copied from a single quote", () => {
     ["13 March is the deadline.", "3 March is the deadline.", "3 March is the deadline"],
     ["费用为 1200。", "费用为 120。", "费用为 120。"],
     ["费用为 1200。", "费用为 120。", "费用为 120."],
+    ["The launch is on March 30.", "The launch is on March 3", "The launch is on March 3\n."],
+    ["The launch is on March 30.", "The launch is on March 3 .", "The launch is on March 3 ."],
+    ["费用为 1200。", "费用为 120 。", "费用为 120."],
     ["The launch is on March 30.", "The launch is on March 3", "The launch is on\nMarch 3"],
   ])("a copied number stays partial after formatting changes in %s", (source, quote, statement) => {
     const input = fact(statement, quote)
@@ -176,6 +179,34 @@ describe("a statement copied from a single quote", () => {
     const source = "13 March is the launch.\n3 March is the launchpad test."
     expect(factGrounding(source, fact(quote, quote)).grounded).toBe(false)
     expect(factGrounding(source + "\n" + quote, fact(quote, quote)).grounded).toBe(true)
+  })
+
+  test("a wrapped period still distinguishes a whole word from a prefix", () => {
+    const quote = "3 March is the launch."
+    const source = "13 March is the launch\n.\n3 March is the launchpad test."
+    expect(factGrounding(source, fact(quote, quote)).grounded).toBe(false)
+    expect(factGrounding(source + "\n3 March is the launch\n.", fact(quote, quote)).grounded).toBe(true)
+    const spaced = "3 March is the launch ."
+    expect(factGrounding("13 March is the launch today.\n3 March is the launchpad test.", fact(spaced, spaced)).grounded).toBe(false)
+  })
+
+  test("repeating a truncated date cannot corroborate it", () => {
+    const quote = "The launch is on March 3"
+    const source = quote + "0.\nThe venue is Oslo."
+    const input = fact(quote, quote)
+    for (const copy of [quote, quote + " ."]) {
+      const twice = { ...input, sources: [...input.sources, { rawEventId: "ent_1", quote: copy }] }
+      expect(factGrounding(source, twice)).toMatchObject({ grounded: false, quoted: false })
+      expect(factGrounding(source, twice, true).grounded).toBe(false)
+      expect(factGrounding(source + "\n" + quote + ".", twice).grounded).toBe(true)
+    }
+  })
+
+  test("a second quote can independently support the statement", () => {
+    const quote = "The launch is on March 3"
+    const other = "The new launch date is the third of March."
+    const input = { ...fact(quote), sources: [{ quote }, { quote: other }] }
+    expect(factGrounding(quote + "0.\n" + other, input).grounded).toBe(true)
   })
 
   test("a complete number with a different unit cannot override a partial match", () => {
