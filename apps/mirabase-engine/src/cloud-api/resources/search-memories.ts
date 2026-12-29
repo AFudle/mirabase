@@ -71,7 +71,7 @@ export async function readEntryMemoryKinds(db: Queryable, tenantId: string, entr
 }
 
 /** The same sentence whatever its case, spacing or width, so one statement distilled from two Entries is listed once. */
-function statementKey(text: string): string {
+export function statementKey(text: string): string {
   return text.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase()
 }
 

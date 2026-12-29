@@ -240,8 +240,10 @@ type FactGroupRow = {
 async function readFactGroups(engine: Engine, auth: AuthContext, spaceId: string, filter: { readonly q?: string; readonly currentSupport?: boolean }): Promise<readonly FactGroupRow[]> {
   const params: unknown[] = []
   const visible = visibleFactRowsSql(params, auth, { spaceId, currentSupport: filter.currentSupport === true })
+  // Semantic hits come from confirmed memories. A matching candidate is neither their source nor corroboration.
+  const statuses = filter.currentSupport ? ["confirmed"] : [...FACT_STATUSES]
   const clauses = [
-    "vis.cell = 'project'", `vis.status = ANY($${params.push([...FACT_STATUSES])}::text[])`,
+    "vis.cell = 'project'", `vis.status = ANY($${params.push(statuses)}::text[])`,
     `${documentSourceSql(params, auth, "vis.entry_id")} = ANY($${params.push([...DOCUMENT_SOURCE_TYPES])}::text[])`,
     ...(filter.q === undefined ? [] : [`strpos(lower(vis.text), lower($${params.push(filter.q)})) > 0`]),
   ]
@@ -686,6 +688,8 @@ export type ItemsQuery = {
 export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spaceId: string, query: ItemsQuery): Promise<{
   readonly items: readonly KnowledgeItem[] | readonly FactGroup[]
   readonly capped: boolean
+  /** Published version at grouping, when this document was within the readable map. */
+  readonly documentVersion?: (entryId: string) => string | null | undefined
 }> {
   switch (query.type) {
     case "fact": {
@@ -702,7 +706,10 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
       const sorted = query.sort === "recent"
         ? facts.toSorted((a, b) => b.latest.localeCompare(a.latest) || a.id.localeCompare(b.id))
         : facts.toSorted((a, b) => b.independent - a.independent || b.files - a.files || a.statement_key.localeCompare(b.statement_key))
-      return { items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP }
+      return {
+        items: sorted, capped: groups.length > KNOWLEDGE_COUNT_CAP,
+        documentVersion: (entryId) => docRows.find((row) => row.id === entryId)?.current_version_id,
+      }
     }
     case "table": {
       const sheets = await readSheets(engine, auth, spaceId)
@@ -785,7 +792,9 @@ export async function withFactDetails(
   return groups.flatMap((group) => {
     const detail = details.get(group.id)
     // A worker can reuse the representative's id for a different statement after grouping.
-    if (detail === undefined || (options.currentSupport && detail.statement_key !== group.statement_key)) return []
+    if (detail === undefined || (options.currentSupport && (
+      detail.statement_key !== group.statement_key || detail.cell !== "project" || detail.status !== "confirmed"
+    ))) return []
     const quote = quoteOf(detail)
     return [{
       id: knowledgeItemId({ type: "fact", memoryId: group.id }), type: "fact" as const, memory_id: group.id, text: detail.text, kind: detail.kind,

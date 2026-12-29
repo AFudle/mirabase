@@ -41,12 +41,14 @@ const INDEX = `${SPACE}/files?path=${encodeURIComponent("/.mirabase/knowledge/IN
  */
 const STATEMENT_BUDGET = { map: 10, items: 9, get: 11, aggregate: 7, index: 10 }
 
-type Scripted = { readonly id: string; readonly kind: string; readonly statement: string; readonly validFrom?: string }
+type Scripted = { readonly id: string; readonly kind: string; readonly statement: string; readonly validFrom?: string; readonly secondQuote?: string }
 
 /** Quote → fact. A document containing the quote yields the fact, with the quote as its source. */
 const SCRIPT: readonly (readonly [quote: string, fact: Scripted])[] = [
   ["The cart cache TTL is 300 seconds", { id: "ttl", kind: "decision", statement: "The cart cache TTL is 300 seconds" }],
   ["Releases ship on 2026-10-03", { id: "release", kind: "workflow", statement: "Releases ship on 2026-10-03", validFrom: "2026-10-03T00:00:00Z" }],
+  ["The launch is on March 3", { id: "launch", kind: "decision", statement: "The launch is on March 3", secondQuote: "The launch has been scheduled." }],
+  ["The launch is on April 8", { id: "launch", kind: "decision", statement: "The launch is on April 8" }],
   ["Deploys run on Tuesdays", { id: "deploys", kind: "workflow", statement: "Deploys run on Tuesdays" }],
   ["The secret budget is 9000417 dollars", { id: "secret", kind: "decision", statement: "The secret budget is 9000417 dollars" }],
 ]
@@ -60,7 +62,8 @@ const distiller: FactExtractor = {
     const event = promptEvent(prompt)
     const memoryFacts = SCRIPT.flatMap(([quote, fact]) => !event.text.includes(quote) ? [] : [{
       id: fact.id, kind: fact.kind, statement: fact.statement, ...(fact.validFrom === undefined ? {} : { validFrom: fact.validFrom }),
-      polarity: "positive", modality: "stated", explicitness: "explicit", sources: [{ rawEventId: event.id, quote }],
+      polarity: "positive", modality: "stated", explicitness: "explicit",
+      sources: (fact.secondQuote === undefined ? [quote] : [quote, fact.secondQuote]).map((text) => ({ rawEventId: event.id, quote: text })),
     }])
     return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
   },
@@ -510,6 +513,68 @@ describe("agents", () => {
     expect(await called(at, "mira.knowledge.aggregate", { space_id: TREE_SPACE, entry_id: table?.entry_id, op: "sum", column: "units" })).toMatchObject({ value: "22" })
     const evidence = await called(at, "mira.knowledge.get", { id: (facts["data"] as FactItem[])[0]?.id, view: "evidence" })
     expect((evidence["evidence"] as unknown[]).length).toBe(2)
+  })
+
+  test.each(["fact", "mixed", "candidate"])("semantic %s search drops an old hit when extraction reuses its id", async (mode) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const first = "The launch is on March 3"
+    const next = "The launch is on April 8"
+    const path = "/plan.md"
+    // Keeping one source sentence lets the worker update the fact in place.
+    const lead = "The launch has been scheduled.\n"
+    await write(at, path, lead + first)
+    const search = async (query: string) => (await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, query, ...(mode === "fact" ? { type: "fact" } : {}),
+    }))["data"] as FactItem[]
+    const old = factByText(await search("March 3"), first)
+    // Finish re-extraction after retrieval but before grouping the matching memories.
+    const writer = mode === "candidate"
+      ? { ...at, admin: await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] }) } : at
+    const list = knowledge.listKnowledgeItems
+    const grouping = vi.spyOn(knowledge, "listKnowledgeItems").mockImplementationOnce(async (...args) => {
+      await write(writer, path, lead + next)
+      return list(...args)
+    })
+    try {
+      expect.soft(await search("March 3")).toEqual([])
+      expect(grouping).toHaveBeenCalledOnce()
+    } finally {
+      grouping.mockRestore()
+    }
+    if (mode === "candidate") {
+      const review = await ok<{ data: FactItem[] }>(await send(at, "GET", `${ITEMS}?q=April`))
+      expect(factByText(review.data, next)).toMatchObject({ memory_id: old.memory_id, status: "candidate" })
+      // A new search can still retrieve the new version as an ordinary file passage.
+      expect(await search("April 8")).toEqual([expect.objectContaining({ type: "passage", text: expect.stringContaining(next) })])
+      return
+    }
+    const fresh = factByText(await search("April 8"), next)
+    expect(fresh.memory_id).toBe(old.memory_id)
+    expect(fresh.quote).toBe(next)
+  })
+
+  test("semantic facts exclude a candidate that repeats a confirmed statement", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const writer = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] }) }
+    const date = "Releases ship on 2026-10-03"
+    await write(writer, "/plan.md", `# Plan\n\n${date}.\n`)
+    await write(writer, "/calendar.md", `# Calendar\n\n${date}.\n`)
+    const search = async () => (await ok<{ data: FactItem[] }>(await send(at, "GET", `${ITEMS}?query=release%20ship%20date&type=fact`))).data
+    expect(await search()).toEqual([])
+    // Only approve the larger id. Picking the smallest visible id would cite the unreviewed file.
+    const { rows } = await at.fixture.admin.query<{ id: string }>(
+      "SELECT id FROM facts WHERE review_state = 'pending' AND statement = $1 ORDER BY id", [date],
+    )
+    const [candidate, approved] = rows
+    if (!candidate || !approved) throw new Error("expected two candidates")
+    const confirm = async (id: string) => ok(await send(at, "POST", `/v2/memories/${encodeURIComponent(id)}/review`, { decision: "confirm" }))
+    await confirm(approved.id)
+    const match = factByText(await search(), date)
+    expect.soft(match).toMatchObject({ memory_id: approved.id, status: "confirmed", sources: { files: 1, independent: 1 } })
+    const literal = await ok<{ data: FactItem[] }>(await send(at, "GET", `${ITEMS}?q=2026-10-03`))
+    expect(factByText(literal.data, date).sources.files).toBe(2)
+    await confirm(candidate.id)
+    expect(factByText(await search(), date).sources).toEqual({ files: 2, independent: 2 })
   })
 
   test("semantic results count and cite only files that still support the date", async () => {
