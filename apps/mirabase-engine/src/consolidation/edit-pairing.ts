@@ -1,4 +1,5 @@
 import { normalizeMemoryText } from "../memory-store/fingerprint.js"
+import { quoteIndex } from "./quote-position.js"
 
 /**
  * Pairs the facts an edit of a file retired with the new facts that restate them with another value (`editReplacements`
@@ -13,7 +14,7 @@ import { normalizeMemoryText } from "../memory-store/fingerprint.js"
  * 2. A retired fact is a candidate only if one of its quotes is gone from the new text (when all still stand, its
  *    sentences did not change and the new fact is a rewording, not a new value), and a new fact only if one of its
  *    quotes is not in the old text. A fact may quote a changed line and an unchanged one together.
- * 3. A pair must quote lines of the same changed hunk, and the quoted sentences must be alike (character bigrams,
+ * 3. A pair must cite the same changed hunk. Only changed quotes count towards sentence similarity (character bigrams,
  *    sentence by sentence, so a quote that spans two lines still matches the line that changed). The most alike pairs
  *    are taken first, each fact at most once.
  *
@@ -66,7 +67,10 @@ function sentences(text: string): readonly string[] {
 function quoteSimilarity(a: string, b: string): number {
   let best = 0
   for (const left of sentences(a)) {
-    for (const right of sentences(b)) best = Math.max(best, bigramSimilarity(left, right))
+    for (const right of sentences(b)) {
+      // Two different quotes can include the same unchanged sentence.
+      if (left !== right) best = Math.max(best, bigramSimilarity(left, right))
+    }
   }
   return best
 }
@@ -97,25 +101,6 @@ function collapse(text: string): Collapsed {
     offsets.push(index)
   }
   return { text: out, offsets }
-}
-
-/** Match the same ASCII digit boundaries as sourceQuotePositionSql when comparing versions. */
-function quoteIndex(text: string, quote: string, wholeNumbers: boolean): number {
-  let at = text.indexOf(quote)
-  if (!wholeNumbers || at < 0) return at
-  const digit = (code: number) => code >= 48 && code <= 57
-  const left = digit(quote.charCodeAt(0))
-  const right = digit(quote.charCodeAt(quote.length - 1))
-  while (at >= 0) {
-    const insideLeft = left && digit(text.charCodeAt(at - 1))
-    const insideRight = right && digit(text.charCodeAt(at + quote.length))
-    if (!insideLeft && !insideRight) return at
-    // If the quote starts with a digit, no later start in this same run can be valid.
-    at++
-    while (left && digit(text.charCodeAt(at))) at++
-    at = text.indexOf(quote, at)
-  }
-  return -1
 }
 
 /** Where a quote stands in a text: [start, end) in UTF-16 units, or undefined. Whitespace differences are tolerated. */
@@ -203,17 +188,22 @@ export function lineHunks(before: string, after: string): { readonly before: rea
 }
 
 type Placed = {
+  readonly changedQuotes: readonly string[]
   /** Hunks of changed lines its quotes cover; empty when the quotes cover only shared lines. */
   readonly hunks: ReadonlySet<number>
-  /** Every quote was found in the text. */
+  /** The fact has quotes and every changed quote was found in the text. */
   readonly located: boolean
 }
 
-function place(fact: EditFact, text: string, collapsed: Collapsed, starts: readonly number[], hunkOf: readonly number[]): Placed {
+function place(
+  fact: EditFact, text: string, collapsed: Collapsed, other: Collapsed, starts: readonly number[], hunkOf: readonly number[],
+): Placed {
   const quotes = quotesOf(fact)
+  // Shared context would score a perfect match even between unrelated changes in the same hunk.
+  const changedQuotes = quotes.filter((quote) => !containsQuote(other, quote, collapsed))
   const hunks = new Set<number>()
   let located = quotes.length > 0
-  for (const quote of quotes) {
+  for (const quote of changedQuotes) {
     // A truncated excerpt still locates its own line. Do not send it to the unplaced-statement fallback.
     const span = locate(text, collapsed, quote) ?? locate(text, collapsed, quote, false)
     if (span === undefined) {
@@ -225,7 +215,7 @@ function place(fact: EditFact, text: string, collapsed: Collapsed, starts: reado
       if (hunk >= 0) hunks.add(hunk)
     }
   }
-  return { hunks, located }
+  return { hunks, located, changedQuotes }
 }
 
 /** Compare collapsed text in both directions. A quote truncated in its own version is not proof of a value change. */
@@ -266,17 +256,8 @@ export function pairEditReplacements(
     const hunks = lineHunks(texts.before, texts.after)
     const beforeStarts = lineStarts(texts.before)
     const afterStarts = lineStarts(texts.after)
-    // Step 2: a retired fact whose quotes all still stand, or a new fact that only quotes the old text, is a rewording.
-    olds = retired.filter((fact) => {
-      const quotes = quotesOf(fact)
-      return quotes.length === 0 || quotes.some((quote) => !containsQuote(after, quote, before))
-    })
-    news = added.filter((fact) => {
-      const quotes = quotesOf(fact)
-      return quotes.length === 0 || quotes.some((quote) => !containsQuote(before, quote, after))
-    })
-    const oldPlaces = new Map(olds.map((fact) => [fact.id, place(fact, texts.before, before, beforeStarts, hunks.before)]))
-    const newPlaces = new Map(news.map((fact) => [fact.id, place(fact, texts.after, after, afterStarts, hunks.after)]))
+    const oldPlaces = new Map(olds.map((fact) => [fact.id, place(fact, texts.before, before, after, beforeStarts, hunks.before)]))
+    const newPlaces = new Map(news.map((fact) => [fact.id, place(fact, texts.after, after, before, afterStarts, hunks.after)]))
     const candidates: Candidate[] = []
     for (const old of olds) {
       const from = oldPlaces.get(old.id)
@@ -286,7 +267,7 @@ export function pairEditReplacements(
         if (to === undefined || ![...to.hunks].some((hunk) => from.hunks.has(hunk))) continue
         if (changed(old) === changed(next)) continue
         let score = 0
-        for (const left of quotesOf(old)) for (const right of quotesOf(next)) score = Math.max(score, quoteSimilarity(left, right))
+        for (const left of from.changedQuotes) for (const right of to.changedQuotes) score = Math.max(score, quoteSimilarity(left, right))
         if (score >= QUOTE_SIMILARITY) candidates.push({ oldId: old.id, newId: next.id, score })
       }
     }

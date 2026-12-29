@@ -295,7 +295,9 @@ export async function anchorFactProvenance(
               q.quote IS NOT NULL AS quoted,
               e.deletion_mode IS NOT DISTINCT FROM 'purge' AS purged,
               CASE WHEN w.quote IS NOT NULL
-                   THEN strpos(substr(d.content, w.start_at + 1, w.end_at - w.start_at), w.quote) END AS in_window,
+                   THEN (SELECT ${sourceQuotePositionSql("piece", "w.quote")}
+                           FROM (SELECT substr(d.content, w.start_at + 1, w.end_at - w.start_at) AS piece OFFSET 0) AS span)
+              END AS in_window,
               w.start_at, w.quote AS window_quote
          FROM memory_provenance p
          JOIN entries e ON e.tenant = p.tenant AND e.id = p.entry_id
@@ -309,6 +311,7 @@ export async function anchorFactProvenance(
         WHERE p.tenant = $1 AND p.memory_kind = 'fact' AND p.memory_id = ANY($2::text[]) AND p.origin = 'source'
           AND p.state <> 'retired'${options.onlyUnanchored === true ? `
           AND (p.observation_id IS NULL OR p.document_hash IS NULL)` : ""}
+       OFFSET 0
      )
      UPDATE memory_provenance p
         SET observation_id = CASE WHEN l.quoted AND NOT l.purged

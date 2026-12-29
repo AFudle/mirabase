@@ -113,6 +113,37 @@ describe("pairing an edit's retired facts with their new values", () => {
     }
   })
 
+  test("an unchanged quote cannot outweigh the edited date and seat count in the same hunk", () => {
+    const context = "The launch is in Oslo."
+    const date = "The launch is on March 3"
+    const seats = "We have 12 seats."
+    const moreSeats = "We have 32 seats."
+    const before = [context, date, seats].join("\n")
+    const retired = [
+      fact("old_date", "decision", "Launch on March 3.", date, context),
+      fact("old_seats", "decision", "12 seats available.", seats),
+    ]
+    for (const day of ["30", "4"]) {
+      const next = `The launch is on March ${day}`
+      const after = [context, next, moreSeats].join("\n")
+      const added = [
+        fact("new_date", "decision", `Launch on March ${day}.`, next),
+        fact("new_seats", "decision", "32 seats available in Oslo.", moreSeats, context),
+      ]
+      expect(pairEditReplacements(retired, added, { before, after })).toEqual(new Map([["old_date", "new_date"], ["old_seats", "new_seats"]]))
+      expect(pairEditReplacements(retired.slice(0, 1), added.slice(1), { before, after })).toEqual(new Map())
+    }
+  })
+
+  test("shared context inside a longer quote is not evidence of a replacement", () => {
+    const venue = "The venue is in Oslo."
+    const before = `${venue}\nThe launch is on March 3`
+    const after = `${venue}\nWe have 32 seats.`
+    const retired = [fact("date", "decision", "Launch on March 3.", before)]
+    const added = [fact("seats", "decision", "32 seats in Oslo.", after)]
+    expect(pairEditReplacements(retired, added, { before, after })).toEqual(new Map())
+  })
+
   test("a partial match on an unchanged line does not hide the changed line", () => {
     const old = "The launch is on March 3"
     const next = "The launch is on March 31"

@@ -408,6 +408,21 @@ describe("file → memory sync matrix", () => {
     expect(await provenanceVersions(o, entry)).toEqual([last.version])
   }, 120_000)
 
+  test("a citing window skips partial numbers before a complete date", async () => {
+    const o = await open()
+    const quote = "The launch is on March 3"
+    const filler = "Background material without a decision.\n".repeat(180)
+    const prefix = `${filler}📅 草案: ${quote}0.\n`
+    const { entry } = await sync(o, "/docs/launch.md", `${prefix}${quote}\n`)
+    const { rows } = await o.fixture.admin.query(
+      `SELECT p.byte_start, p.byte_end, p.span_method
+         FROM memory_provenance p JOIN observations o ON o.tenant = p.tenant AND o.id = p.observation_id
+        WHERE p.entry_id = $1 AND o.quote = $2`, [entry, quote],
+    )
+    const start = Buffer.byteLength(prefix)
+    expect(rows).toEqual([{ byte_start: start, byte_end: start + Buffer.byteLength(quote), span_method: "window" }])
+  }, 120_000)
+
   test("large file: a fact past the first window is distilled and follows an edit there", async () => {
     const o = await open()
     const filler = "This paragraph describes background material without any decision in it at all.\n".repeat(90)
