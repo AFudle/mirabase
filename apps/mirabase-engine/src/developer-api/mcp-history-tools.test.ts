@@ -44,8 +44,8 @@ async function rpc(app: ApiKeyFixture["app"], token: string, method: string, par
   return await response.json() as Record<string, unknown>
 }
 
-async function call(app: ApiKeyFixture["app"], token: string, name: string, args: unknown): Promise<Outcome> {
-  const reply = await rpc(app, token, "tools/call", { name, arguments: args })
+async function call(app: ApiKeyFixture["app"], token: string, name: string, args: unknown, path?: string): Promise<Outcome> {
+  const reply = await rpc(app, token, "tools/call", { name, arguments: args }, path)
   const rpcError = reply["error"] as Record<string, unknown> | undefined
   if (rpcError !== undefined) return { ok: false, body: {}, text: String(rpcError["message"]), error: rpcError }
   const result = reply["result"] as { isError: boolean; content: readonly { text: string }[]; _meta?: Record<string, unknown> }
@@ -278,6 +278,23 @@ describe("narrowed keys get the answer REST gives", () => {
 })
 
 describe("toolsets", () => {
+  test("a proposal receipt gives a next step even when the host lists only core tools", async () => {
+    const { app, owner, author } = await proposalWorld()
+    await done(app, owner.token, "mira.files.write", { path: "/plan.md", content: "Friday" })
+    const path = "/mcp?toolsets=core"
+    const catalog = await rpc(app, author.token, "tools/list", {}, path)
+    const names = (catalog["result"] as { tools: readonly { name: string }[] }).tools.map(tool => tool.name)
+    expect(names).toContain("mira.files.write")
+    expect(names).not.toContain("mira.proposals")
+
+    const write = await call(app, author.token, "mira.files.write", { space_id: TREE_SPACE, path: "/plan.md", content: "Monday" }, path)
+    expect(write.ok, write.text).toBe(true)
+    expect(write.body).toMatchObject({ applied: false, proposal: { proposal_id: expect.any(String) } })
+    const note = String((write.body["proposal"] as Record<string, unknown>)["note"])
+    expect(note).toContain("If mira.proposals is listed")
+    expect(note).toContain("Otherwise ask a reviewer")
+  })
+
   test("?toolsets= lists only the chosen toolsets and the instructions mention only listed tools; unlisted tools stay callable; an unknown toolset is a 422", async () => {
     const world = await proposalWorld()
     const { app, owner } = world

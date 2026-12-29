@@ -577,7 +577,7 @@ const INDEXING_NOTES: Readonly<Record<string, string>> = {
 }
 
 export const PROPOSAL_READ_HINT = "Other editors can still change the file. Read it again before relying on its contents."
-const PROPOSAL_NOTE = `Proposed, not written: you may not change this file directly, so a reviewer must approve the change. ${PROPOSAL_READ_HINT} Check the proposal with mira.proposals (action get).`
+const PROPOSAL_NOTE = `Proposed, not written: you may not change this file directly, so a reviewer must approve the change. ${PROPOSAL_READ_HINT} If mira.proposals is listed, check the status with action get. Otherwise ask a reviewer.`
 
 export function withIndexingNote(response: JsonRpcResponse, check: string): JsonRpcResponse {
   if (!("result" in response)) return response
