@@ -674,7 +674,13 @@ export async function reconcileEntryMemoriesOnPublish(
         ...(claim === undefined ? {} : { predicate: claim.predicate, polarity: claim.polarity, modality: claim.modality, explicitness: claim.explicitness }),
       }
     })
-    if (revived.length > 0) await ingestFacts(engine, revived)
+    if (revived.length > 0) {
+      // Ingest writes the sources again. Recover the verified occurrences before it replaces their ranges.
+      const anchors = unchanged ? await reviewWindowAnchors(engine.db, engine.tenant, revived.map((fact) => ({
+        memoryId: fact.id, entryId: input.entryId, versionId: input.versionId,
+      })), "live") : []
+      await ingestFacts(engine, revived, { anchors })
+    }
     await clearSuspendedStatus(engine.db, engine.tenant, ids)
     const partition = input.relinkCell === true ? attributePartition((await engine.db.query<{ readonly collection_id: string | null; readonly memory_scope: string | null }>(
       "SELECT collection_id, memory_scope FROM entries WHERE tenant = $1 AND id = $2",
@@ -768,6 +774,28 @@ async function someAsCandidates(engine: Engine, facts: readonly MemoryFactInput[
   return facts.map((fact) => candidates.get(fact.id) ?? fact)
 }
 
+type AnchoredBatch = DurableExtractionBatch & { readonly anchors: readonly ProvenanceAnchor[] }
+
+// Reused windows belong to specific facts. When a fact changes id, its window follows the same mapping as its links.
+function renameFacts(batch: AnchoredBatch, renamed: ReadonlyMap<string, string>): AnchoredBatch {
+  if (renamed.size === 0) return batch
+  return {
+    facts: batch.facts.map((fact) => {
+      const id = renamed.get(fact.id)
+      return id === undefined ? fact : { ...fact, id }
+    }),
+    anchors: batch.anchors.map((anchor) => {
+      const memoryId = anchor.memoryId === undefined ? undefined : renamed.get(anchor.memoryId)
+      return memoryId === undefined ? anchor : { ...anchor, memoryId }
+    }),
+    relations: batch.relations.map((relation) => ({
+      ...relation,
+      subjectFactId: renamed.get(relation.subjectFactId) ?? relation.subjectFactId,
+      objectFactId: renamed.get(relation.objectFactId) ?? relation.objectFactId,
+    })),
+  }
+}
+
 /**
  * Keeps the identity of a memory across distillations. The stored id embeds the id the model chose, and the model need
  * not choose the same id twice: a fact that says exactly what a previous fact of this entry said, under a new id, takes
@@ -786,9 +814,9 @@ async function someAsCandidates(engine: Engine, facts: readonly MemoryFactInput[
 async function withCarriedIdentities(
   engine: Engine,
   previousIds: readonly string[],
-  batch: DurableExtractionBatch,
+  batch: AnchoredBatch,
   restatedIn?: () => Promise<{ readonly text: string; readonly before?: string } | undefined>,
-): Promise<{ readonly batch: DurableExtractionBatch; readonly restated: ReadonlySet<string> }> {
+): Promise<{ readonly batch: AnchoredBatch; readonly restated: ReadonlySet<string> }> {
   const used = new Set(batch.facts.map((fact) => fact.id))
   const free = previousIds.filter((id) => !used.has(id))
   if (free.length === 0 || batch.facts.every((fact) => previousIds.includes(fact.id))) return { batch, restated: new Set() }
@@ -821,18 +849,7 @@ async function withCarriedIdentities(
       }
     }
   }
-  if (renamed.size === 0) return { batch, restated }
-  return {
-    batch: {
-      facts: batch.facts.map((fact) => renamed.has(fact.id) ? { ...fact, id: renamed.get(fact.id) ?? fact.id } : fact),
-      relations: batch.relations.map((relation) => ({
-        ...relation,
-        subjectFactId: renamed.get(relation.subjectFactId) ?? relation.subjectFactId,
-        objectFactId: renamed.get(relation.objectFactId) ?? relation.objectFactId,
-      })),
-    },
-    restated,
-  }
+  return { batch: renameFacts(batch, renamed), restated }
 }
 
 /** The quotes of a stored `facts.sources` value; anything else in it is ignored. */
@@ -888,9 +905,9 @@ async function withFreshIdentitiesForRewrites(
   entryId: string,
   versionId: string,
   previousIds: readonly string[],
-  batch: DurableExtractionBatch,
+  batch: AnchoredBatch,
   restated: ReadonlySet<string> = new Set(),
-): Promise<DurableExtractionBatch> {
+): Promise<AnchoredBatch> {
   const reused = batch.facts.filter((fact) => fact.status !== "deleted" && previousIds.includes(fact.id) && !restated.has(fact.id))
   if (reused.length === 0) return batch
   const rows = await engine.db.query<{ readonly id: string; readonly statement: string }>(
@@ -908,15 +925,7 @@ async function withFreshIdentitiesForRewrites(
     const before = stored.get(fact.id)
     if (before !== undefined && before !== normalizeMemoryText(fact.statement)) renamed.set(fact.id, `${fact.id}~${suffix}`)
   }
-  if (renamed.size === 0) return batch
-  return {
-    facts: batch.facts.map((fact) => renamed.has(fact.id) ? { ...fact, id: renamed.get(fact.id) ?? fact.id } : fact),
-    relations: batch.relations.map((relation) => ({
-      ...relation,
-      subjectFactId: renamed.get(relation.subjectFactId) ?? relation.subjectFactId,
-      objectFactId: renamed.get(relation.objectFactId) ?? relation.objectFactId,
-    })),
-  }
+  return renameFacts(batch, renamed)
 }
 
 /** The texts of the version the previous distillation read and of the new one, when both are known. */
@@ -1117,7 +1126,7 @@ export async function writeEntryDistillation(
     return before === undefined ? { text } : { text, before }
   }
   const carried = await withCarriedIdentities(
-    engine, known.rows[0]?.fact_ids ?? [], input.batch,
+    engine, known.rows[0]?.fact_ids ?? [], { ...input.batch, anchors: input.anchors ?? [] },
     input.keepEditHistory === true ? restatedIn : undefined,
   )
   const batch = input.keepEditHistory === true
@@ -1160,7 +1169,7 @@ export async function writeEntryDistillation(
   // version) and the ones it no longer yields are retired. Until this commit the previous facts were in effect.
   if (facts.length + plainRetired.length > 0) await ingestFacts(engine, [...facts, ...plainRetired], {
     retireReason: "redistilled",
-    ...(input.anchors === undefined || input.anchors.length === 0 ? {} : { anchors: input.anchors }),
+    anchors: batch.anchors,
   })
   if (input.customFields === "replace") await replaceFactCustomFields(engine, facts)
   if (superseded.length > 0) {

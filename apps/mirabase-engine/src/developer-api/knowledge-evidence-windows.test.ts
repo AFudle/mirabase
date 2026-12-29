@@ -130,8 +130,9 @@ async function forgetSalary(at: Opened): Promise<void> {
   await processUntilIdle(at.fixture.engine)
 }
 
-test.each(["verified", "different hash", "legacy first match"] as const)("an identical copy reuses the cited occurrence without extracting again (%s)", async (location) => {
+async function repeatedPlan() {
   const quote = "The release is on Monday 🗓."
+  const earlier = "The release is on Tuesday 🗓."
   const approved = "# Approved plan ✅\n\n"
   const prefix = `# Archived plan 📝\n\n${quote}\n\n${"Background for the release team.\n".repeat(205)}\n${approved}`
   let calls = 0
@@ -140,18 +141,22 @@ test.each(["verified", "different hash", "legacy first match"] as const)("an ide
     async extractFacts(prompt) {
       calls += 1
       const event = promptEvent(prompt)
+      const date = event.text.includes(earlier) ? earlier : quote
       const memoryFacts = event.text.includes(approved) ? [{
-        id: "release", kind: "decision", statement: quote, sources: [{ rawEventId: event.id, quote }],
+        id: event.text.includes("Original short plan") ? "first" : "release", kind: "decision",
+        statement: date, sources: [{ rawEventId: event.id, quote: date }],
       }] : []
       return { kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) }
     },
   })
-  const original = await write(at, "/private/original.md", prefix + quote)
-  const before = await evidenceOf(at, quote)
-  const range = { quote, char_start: [...prefix].length, char_end: [...(prefix + quote)].length }
-  expect(before).toMatchObject({ entry_id: original, ...range })
-  const initialCalls = calls
-  expect(initialCalls).toBeGreaterThan(1)
+  const text = prefix + quote
+  const range = { quote, char_start: [...prefix].length, char_end: [...text].length }
+  return { at, quote, earlier, approved, text, range, calls: () => calls }
+}
+
+const locations = ["verified", "different hash", "legacy first match"] as const
+
+async function setLocation(at: Opened, original: string, quote: string, location: typeof locations[number]) {
   if (location === "different hash") {
     await at.fixture.admin.query("UPDATE memory_provenance SET document_hash = repeat('0', 64) WHERE entry_id = $1", [original])
   } else if (location === "legacy first match") {
@@ -159,8 +164,18 @@ test.each(["verified", "different hash", "legacy first match"] as const)("an ide
     await at.fixture.admin.query("UPDATE memory_provenance SET span_method = 'first_match', byte_start = $2, byte_end = $3 WHERE entry_id = $1",
       [original, start, start + Buffer.byteLength(quote)])
   }
-  const copy = await write(at, "/team/copy.md", prefix + quote)
-  expect(calls).toBe(initialCalls)
+}
+
+test.each(locations)("an identical copy reuses the cited occurrence without extracting again (%s)", async (location) => {
+  const { at, quote, approved, text, range, calls } = await repeatedPlan()
+  const original = await write(at, "/private/original.md", text)
+  const before = await evidenceOf(at, quote)
+  expect(before).toMatchObject({ entry_id: original, ...range })
+  const initialCalls = calls()
+  expect(initialCalls).toBeGreaterThan(1)
+  await setLocation(at, original, quote, location)
+  const copy = await write(at, "/team/copy.md", text)
+  expect(calls()).toBe(initialCalls)
   expect(copy).not.toBe(original)
   await ok(await send(at, "PUT", `${SPACE}/members/principal-carol`, { role: "viewer", read_root: "/team" }))
   const reader = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-carol", capabilities: ["knowledge:read"] }) }
@@ -176,6 +191,58 @@ test.each(["verified", "different hash", "legacy first match"] as const)("an ide
   if (location !== "verified") return expectUnlocated(row)
   expect(row).toMatchObject(range)
   expect(row.window_before.endsWith(approved)).toBe(true)
+}, 120_000)
+
+test.each(locations)("restoring an unchanged file after cleanup checks the original extraction window (%s)", async (location) => {
+  const { at, quote, approved, text, range, calls } = await repeatedPlan()
+  const path = "/restore.md"
+  const entry = await write(at, path, text)
+  const before = await evidenceOf(at, quote)
+  expect(before).toMatchObject({ entry_id: entry, ...range })
+  const initialCalls = calls()
+  const files = fileClient(at.app, () => at.admin.token)
+  for (let round = 0; round < 2; round++) {
+    const removed = await files.remove(path)
+    expect(removed.status, await removed.clone().text()).toBeLessThan(300)
+    await processUntilIdle(at.fixture.engine)
+    expect(await facts(at)).toEqual([])
+    await setLocation(at, entry, quote, location)
+    await ok(await send(at, "POST", `/v2/entries/${entry}/restore`))
+    await processUntilIdle(at.fixture.engine)
+    expect(calls()).toBe(initialCalls)
+    const row = await evidenceOf(at, quote)
+    expect(row).toMatchObject({ entry_id: entry, version_id: before.version_id, quote, stale: false })
+    if (location === "verified") {
+      expect(row).toMatchObject(range)
+      expect(row.window_before.endsWith(approved)).toBe(true)
+    } else {
+      expectUnlocated(row)
+    }
+  }
+}, 120_000)
+
+test.each(["carried", "rewritten"] as const)("overwriting a file with an identical donor keeps the occurrence when the id is %s", async (identity) => {
+  const { at, quote, earlier, approved, text, range, calls } = await repeatedPlan()
+  const donor = await write(at, "/private/original.md", text)
+  expect(await evidenceOf(at, quote)).toMatchObject({ entry_id: donor, ...range })
+  const path = "/team/copy.md"
+  const initial = identity === "carried" ? "Original short plan\n\n" + approved + quote : text.replaceAll(quote, earlier)
+  const target = await write(at, path, initial)
+  await ok(await send(at, "PUT", `${SPACE}/members/principal-carol`, { role: "viewer", read_root: "/team" }))
+  const reader = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-carol", capabilities: ["knowledge:read"] }) }
+  const [before] = await facts(reader)
+  expect(before?.text).toBe(identity === "carried" ? quote : earlier)
+  const initialCalls = calls()
+  const { version_id } = await fileClient(at.app, () => at.admin.token).write(path, text)
+  await processUntilIdle(at.fixture.engine)
+  expect(calls()).toBe(initialCalls)
+  const after = (await facts(reader)).find((item) => item.text === quote)
+  expect(after).toBeDefined()
+  expect(after?.memory_id === before?.memory_id).toBe(identity === "carried")
+  const row = await evidenceOf(reader, quote)
+  expect(row).toMatchObject({ entry_id: target, version_id, stale: false, ...range })
+  expect(row.window_before.endsWith(approved)).toBe(true)
+  expect(JSON.stringify(row)).not.toContain(donor)
 }, 120_000)
 
 describe("forget requests mask evidence windows", () => {
