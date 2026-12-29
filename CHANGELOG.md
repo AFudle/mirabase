@@ -56,6 +56,9 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- Context and answer packs could attach an approved decision to an archived passage containing the same sentence.
+  When the extraction windows place every live quote for that memory elsewhere in the file, the passage now
+  stays in the pack without that attachment (#719).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial
   `POST /v2/uploads/{upload_id}/parts` responses (0.12.0 only checked `received` after a `403` refresh), checks each

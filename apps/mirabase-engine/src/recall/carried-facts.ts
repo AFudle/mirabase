@@ -15,6 +15,8 @@ import { SOURCE_QUOTE_WHITESPACE } from "@mirabase/evidence"
 import { lexicalQuery } from "@mirabase/lexical"
 
 import type { Engine } from "../engine.js"
+import { documentHashSql } from "../memory/provenance.js"
+import { provenanceChunkJoinSql } from "../memory/provenance-chunks.js"
 import { chunkCarriesQuoteSql, sourcePositionJoinSql, sourcePositionsSql, usableSourceSql } from "./source-quote-support.js"
 
 type CarriedRow = { readonly chunk_id: string; readonly fact_id: string }
@@ -101,6 +103,8 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
   readonly engine: Engine
   readonly query: string
   readonly hits: readonly CarriedHit[]
+  /** For a current context pack, respect the occurrence recorded at extraction. */
+  readonly checkWindows?: boolean
   readonly read: (factIds: readonly string[]) => Promise<ReadonlyMap<string, M>>
 }): Promise<ReadonlyMap<string, M>> {
   if (input.hits.length === 0) return new Map()
@@ -130,6 +134,26 @@ export async function carriedFactMemories<M extends { readonly id: string; reado
       return byWords > 0 || (byWords === 0 && replaced(right) > replaced(left)) ? right : left
     })
     if (overlap(terms, best.text) > 0 || replaced(best) > 0) chosen.set(hit.chunkId, best)
+  }
+  if (input.checkWindows && chosen.size > 0) {
+    // A projection and a lexical hit can both find an identical sentence in another section.
+    // Only veto an attachment when every live quote in this document has a known window elsewhere.
+    // A split quote belongs to the chunk containing its first byte. A second supporting quote can keep the attachment.
+    const excluded = await input.engine.db.query<{ chunk_id: string }>(
+      `SELECT hit.chunk_id
+         FROM unnest($2::text[], $3::text[]) AS hit(chunk_id, fact_id)
+         JOIN chunks c ON c.id = hit.chunk_id
+         JOIN entries e ON e.tenant = $1 AND e.id = c.entry_id AND e.current_version_id = c.version_id
+         JOIN documents d ON d.id = c.document_id AND d.version_id = c.version_id
+         JOIN memory_provenance p ON p.tenant = e.tenant AND p.memory_kind = 'fact' AND p.memory_id = hit.fact_id
+          AND p.entry_id = e.id AND p.origin = 'source' AND p.state = 'live'
+        GROUP BY hit.chunk_id
+       HAVING bool_and((p.span_method = 'window' AND p.byte_start IS NOT NULL AND p.version_id = c.version_id
+                   AND p.document_hash = ${documentHashSql("d")}
+                   AND NOT (${provenanceChunkJoinSql("c", "p")})) IS TRUE)`,
+      [input.engine.tenant, [...chosen.keys()], [...chosen.values()].map((memory) => memory.id)],
+    )
+    for (const row of excluded.rows) chosen.delete(row.chunk_id)
   }
   return chosen
 }

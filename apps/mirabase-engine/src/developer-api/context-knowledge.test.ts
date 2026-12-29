@@ -59,12 +59,12 @@ afterEach(async () => {
   opened = undefined
 })
 
-async function open(env: Readonly<Record<string, string>>): Promise<Opened> {
+async function open(env: Readonly<Record<string, string>>, extractor = distiller): Promise<Opened> {
   const fixture = await createApiKeyFixture({
     engineEnv: env, searchIndex: new FakeSearchIndex(), entryCentroidIndex: new FakeEntryCentroidIndex(),
     parsers: textParsers(), classifier: scriptedClassifier(),
     engineOverrides: {
-      distiller,
+      distiller: extractor,
       reranker: { model: "sync", rerank: (_query, candidates) => Promise.resolve(candidates.map((candidate) => ({ index: candidate.index, score: 0.9 }))) },
     },
   })
@@ -114,6 +114,36 @@ describe("knowledge items in the context pack", () => {
     const read = await send(at, "GET", `${SPACE}/files?path=${encodeURIComponent(item?.path ?? "")}&version=${item?.version_id ?? ""}`)
     expect(read.status).toBe(200)
     expect(await read.text()).toContain(item?.text ?? "-")
+  })
+
+  test.each(["Monday", "Friday"])("the approved decision stays off a separate archive passage announcing %s", async (archived) => {
+    const quote = "The release is on Monday."
+    const statement = "The approved release is on Monday."
+    const at = await open(ON, {
+      configured: true,
+      extractFacts: (prompt) => {
+        const event = promptEvent(prompt)
+        const memoryFacts = event.text.includes("Approved plan") ? [{
+          id: "release", kind: "decision", statement, polarity: "positive", modality: "stated", explicitness: "explicit",
+          sources: [{ rawEventId: event.id, quote }],
+        }] : []
+        return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
+      },
+    })
+    // Keep the two sentences in different extraction windows. Only the second supports the decision.
+    const prefix = `# Archived plan 📝\n\nThe release is on ${archived}.\n\n` +
+      "Background for the release team with neutral observations.\n".repeat(118) + "\n# Approved plan ✅\n\n"
+    const entry = await write(at, "/decisions/release.md", prefix + quote)
+    const proof = await at.fixture.admin.query<{ byte_start: number; span_method: string }>(
+      "SELECT byte_start, span_method FROM memory_provenance WHERE entry_id = $1 AND memory_kind = 'fact'", [entry],
+    )
+    expect(proof.rows).toEqual([{ byte_start: Buffer.byteLength(prefix), span_method: "window" }])
+    const { items } = await pack(at, "When is the release according to /decisions/release.md?", { space_ids: [TREE_SPACE] })
+    const archive = items.find((item) => item.text.includes("Archived plan"))
+    expect(archive?.text).toContain(`The release is on ${archived}.`)
+    expect(archive?.text).not.toContain("Approved plan")
+    expect(items.find((item) => item.text.includes("Approved plan"))?.memory?.text).toBe(statement)
+    expect(archive?.memory).toBeUndefined()
   })
 
   test("off, or without the knowledge map: the pack is the passage as before, and on costs fewer tokens", async () => {
