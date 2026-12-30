@@ -277,3 +277,27 @@ test.each([
   expect(after.valid_from).toBe(before.valid_from)
   expect(after.valid_to).toBe(before.valid_to)
 })
+
+test("an edit that leaves a restored claim unchanged keeps its explicit end time", async () => {
+  const o = await open()
+  const file = "/notes/pay.md"
+  const text = "Since 2019 my salary has been 150k.\n"
+  const entryId = await putFile(o, file, text)
+  type Memory = { id: string; text: string; valid_from?: string; valid_to?: string }
+  const { data } = await ok<{ data: Memory[] }>(await send(o, "GET", `/v2/memories?space_id=${TREE_SPACE}`))
+  expect(data).toHaveLength(1)
+  const path = `/v2/memories/${encodeURIComponent(data[0]?.id ?? "")}`
+  const before = await ok<Memory>(await send(o, "PATCH", path, { valid_to: "2020-01-01T00:00:00.123Z" }))
+  expect(before.valid_to).toBeDefined()
+  const read = async () => ok<Memory>(await send(o, "GET", path))
+  await putFile(o, file, "Note to self.\n" + text)
+  expect((await read()).valid_to).toBe(before.valid_to)
+  await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+  await processUntilIdle(o.fixture.engine)
+  await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  await processUntilIdle(o.fixture.engine)
+  expect((await read()).valid_to).toBe(before.valid_to)
+  await putFile(o, file, "One more note.\n" + text)
+  const after = await read()
+  expect(after).toMatchObject({ id: before.id, text: before.text, valid_from: before.valid_from, valid_to: before.valid_to })
+})

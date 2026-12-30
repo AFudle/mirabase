@@ -2,7 +2,7 @@ import type { QueryResult, Transaction } from "@mirabase/database"
 import { expect, test, vi } from "vitest"
 
 import { distilledFactId, entryIdOfDistilledFact } from "../memory-model/distilled-facts.js"
-import type { MemoryFactInput } from "../memory-model/facts.js"
+import { type MemoryFactInput, MemoryFactValidFromSchema } from "../memory-model/facts.js"
 import { claimContentHash, dualWriteSemanticKernel, semanticQuoteHash, stableClaimId, stableObservationId } from "./semantic-kernel.js"
 
 const tenant = "tenant-a"
@@ -19,7 +19,7 @@ test("distilled fact, claim and observation identities remain compatible with st
   expect(stableObservationId(tenant, "ent_a", semanticQuoteHash("Berlin"))).toBe("obs_024444daf84bd314c3b4c4e65da6854b")
 })
 
-function projection(status: "active" | "deleted") {
+function projection(status: "active" | "deleted", bounded?: MemoryFactInput) {
   const tx: Transaction = {
     async query<Row>(): Promise<QueryResult<Row>> { return { rows: [] } },
     async exec() { return [] },
@@ -29,7 +29,7 @@ function projection(status: "active" | "deleted") {
     if (sql.includes("FROM entries")) return { rows: [{ id: "ent_a", created_at: "2026-01-01" }] }
     if (sql.startsWith("SELECT id FROM claims")) return { rows: [{ id: "previous" }, { id: "current" }] }
     if (sql.includes("FROM claims")) {
-      return { rows: [{ id: "previous", source_fact_id: fact.id, content_hash: "old", recorded_to: null }] }
+      return { rows: [{ id: "previous", source_fact_id: fact.id, content_hash: bounded === undefined ? "old" : claimContentHash(bounded), recorded_to: null, has_end: bounded !== undefined }] }
     }
     return { rows: [] }
   })
@@ -53,4 +53,32 @@ test("a stale backfill closes the existing claim when the locked fact is already
   expect(query.mock.calls[0]).toEqual([expect.stringContaining("FOR UPDATE"), [tenant, [fact.id]]])
   expect(query.mock.calls.find(([sql]) => sql.startsWith("UPDATE claims"))?.[1]).toEqual(["previous", tenant])
   expect(query.mock.calls.some(([sql]) => sql.startsWith("INSERT INTO"))).toBe(false)
+})
+
+test.each([
+  ["2019-01-01T00:00:00.0Z", true],
+  ["2019-01-01T00:00:00Z", true],
+  ["2019-01-01T00:00:00.000000Z", true],
+  ["2019-01-01T02:00:00+02:00", true],
+  ["2019-01-01T00:00:00.000001Z", false],
+  ["2019-01-01T00:00:01Z", false],
+] as const)("replaying a bounded claim with start %s reuses it only for the same instant", async (validFrom, same) => {
+  expect(MemoryFactValidFromSchema.safeParse(validFrom).success).toBe(true)
+  const { tx, query } = projection("active", { ...fact, validFrom: "2019-01-01T00:00:00.000Z" })
+  await dualWriteSemanticKernel(tx, tenant, [{ ...fact, validFrom }])
+  expect(query.mock.calls.some(([sql]) => sql.startsWith("UPDATE claims"))).toBe(!same)
+  expect(query.mock.calls.some(([sql]) => sql.startsWith("INSERT INTO claims"))).toBe(!same)
+})
+
+test("a new statement at the same instant gets a new claim", async () => {
+  const { tx, query } = projection("active", { ...fact, validFrom: "2019-01-01T00:00:00.000Z" })
+  await dualWriteSemanticKernel(tx, tenant, [{ ...fact, statement: "I live in Paris.", validFrom: "2019-01-01T00:00:00Z" }])
+  expect(query.mock.calls.some(([sql]) => sql.startsWith("INSERT INTO claims"))).toBe(true)
+})
+
+test.each(["2019-01-01T00:00Z", "2019-01-01T00:00:00"])("does not infer an equivalent start from an unsupported timestamp %s", async (validFrom) => {
+  expect(MemoryFactValidFromSchema.safeParse(validFrom).success).toBe(false)
+  const { tx, query } = projection("active", { ...fact, validFrom: "2019-01-01T00:00:00.000Z" })
+  await dualWriteSemanticKernel(tx, tenant, [{ ...fact, validFrom }])
+  expect(query.mock.calls.some(([sql]) => sql.startsWith("INSERT INTO claims"))).toBe(true)
 })

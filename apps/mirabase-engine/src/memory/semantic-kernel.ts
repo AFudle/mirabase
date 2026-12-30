@@ -7,6 +7,7 @@ import {
   CLAIM_POLARITIES,
   type MemoryFactInput,
   type MemoryFactLifecycleStatus,
+  MemoryFactValidFromSchema,
 } from "../memory-model/facts.js"
 import { hashBytes, hashParts } from "../processing-contracts/hashing.js"
 
@@ -109,6 +110,20 @@ type ExistingClaimRow = {
   readonly source_fact_id: string
   readonly content_hash: string
   readonly recorded_to: string | null
+  readonly has_end: boolean
+}
+
+// Restore reads valid_from back from PostgreSQL as UTC with milliseconds. A distiller may spell the same instant
+// differently on its next pass. Compare its full assertion in that spelling before closing a claim with an end time.
+// Keep the stored hash and occurrence number. Nonzero sub-millisecond digits cannot round-trip through Date.
+function matchesRestoredClaim(claim: ExistingClaimRow, fact: MemoryFactInput): boolean {
+  if (!claim.has_end || fact.validFrom == null) return false
+  const start = MemoryFactValidFromSchema.safeParse(fact.validFrom)
+  if (!start.success || /\.\d{3}0*[1-9]/u.test(start.data)) return false
+  const time = Date.parse(start.data)
+  if (!Number.isFinite(time)) return false
+  const validFrom = new Date(time).toISOString()
+  return validFrom !== fact.validFrom && claim.content_hash === claimContentHash({ ...fact, validFrom })
 }
 
 type DerivedObservation = {
@@ -217,7 +232,7 @@ export async function dualWriteSemanticKernel(
   const entries = new Map(entryRows.rows.map((row) => [row.id, row]))
 
   const claimRows = await tx.query<ExistingClaimRow>(
-    `SELECT id, source_fact_id, content_hash, recorded_to
+    `SELECT id, source_fact_id, content_hash, recorded_to, valid_to IS NOT NULL AS has_end
        FROM claims
       WHERE tenant = $1 AND source_fact_id = ANY($2::text[])`,
     [tenant, [...byId.keys()]],
@@ -265,7 +280,7 @@ export async function dualWriteSemanticKernel(
     }
     const contentHash = claimContentHash(fact)
     let claimId: string
-    if (openClaim !== undefined && openClaim.content_hash === contentHash) {
+    if (openClaim !== undefined && (openClaim.content_hash === contentHash || matchesRestoredClaim(openClaim, fact))) {
       claimId = openClaim.id
       const existing = evidenceByClaim.get(claimId) ?? new Set<string>()
       if (
