@@ -260,6 +260,19 @@ test("a decision shared across lean and full MCP tools survives a stale save and
   expect(repeated.isError).toBe(true)
   expect(repeated._meta?.["dev.mirabase/error"]).toMatchObject({ code: "precondition_failed", status: 412 })
 
+  // The second editor now has access only to /decisions. Listing the Space root cannot verify this grant.
+  await fixture.admin.query(
+    `UPDATE space_acl AS acl SET read_root_node_id = folder.id, write_root_node_id = folder.id
+       FROM path_nodes AS folder
+      WHERE acl.tenant = 'tenant-acme' AND acl.space_id = $1 AND acl.principal_id = 'principal-reviewer'
+        AND folder.tenant = acl.tenant AND folder.space_id = acl.space_id
+        AND folder.parent_id IS NULL AND folder.name_key = 'decisions'`,
+    [DESIGN],
+  )
+  const deniedRoot = await call("/mcp/full", "mira.files.list", { space_id: DESIGN }, secondCode.token)
+  expect(deniedRoot.isError).toBe(true)
+  expect(deniedRoot._meta?.["dev.mirabase/error"]).toMatchObject({ status: 404 })
+
   // Each editor obtains its own ETag and checks it against the complete text and the expected version.
   const review = async (token: string, expected: string, text: string) => {
     expect(await full(token, "mira.files.read")).toMatchObject({
@@ -267,6 +280,9 @@ test("a decision shared across lean and full MCP tools survives a stale save and
     })
     const meta = await full(token, "mira.files.read", { view: "meta" })
     expect(meta).toMatchObject(entry(expected))
+    expect(await full(token, "mira.files.list", { limit: 1 })).toMatchObject({
+      data: [{ kind: "file", path, entry_id: entryId, version_id: expected, etag: JSON.stringify(expected) }],
+    })
     return (meta["file"] as { etag: string }).etag
   }
   const etag = await review(code.token, version, content)
@@ -315,6 +331,7 @@ test("a decision shared across lean and full MCP tools survives a stale save and
     ...target, if_match, edits: [{ old_text: "Checks passed.", new_text: "Checks reopened." }],
   }, secondCode.token)
   for (const result of [
+    await call("/mcp/full", "mira.files.list", { ...target, limit: 1 }, secondCode.token),
     await call("/mcp/full", "mira.files.read", target, secondCode.token),
     await call("/mcp/full", "mira.files.read", history, secondCode.token),
     await call("/mcp/lean", "mira_read", read, secondCode.token),
