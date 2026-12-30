@@ -61,7 +61,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   has a mismatched version or document hash, or is ambiguous.
   A repeated quote is ambiguous if the document fits one prompt or the quote has no extraction window.
   When two copies start in one chunk, context keeps the passage instead of citing only the first copy.
-  It also keeps the passage when narrowing to one quote would drop another that crosses the chunk boundary.
+  It also keeps the passage if a supporting quote crosses a chunk boundary, or if joining paragraphs
+  makes a quote appear only in the chunk text or more than once there.
   The original passages remain available (#719).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial

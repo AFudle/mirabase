@@ -59,7 +59,7 @@ export type KnowledgeFactReader = (facts: readonly { readonly factId: string; re
 /** What the pack shows of a knowledge item beside its quote: the fact and its source counts. */
 export type KnowledgeMark = { readonly factId: string; readonly files: number; readonly independent: number }
 
-/** A unique complete range, "keep" for a split or repeated quote, or undefined if no copy starts here. */
+/** A unique complete source range, "keep" when narrowing is ambiguous, or undefined if no copy starts here. */
 function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; readonly end: number } | "keep" | undefined {
   const content = hit.context?.content
   const from = hit.locator?.charStart
@@ -71,6 +71,12 @@ function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; rea
   // A citation belongs to the chunk where it starts, even if its last bytes are in the next chunk.
   const bytes = Buffer.from(content).subarray(0, to + needle.length - 1)
   const at = bytes.indexOf(needle, from)
+  // The chunker joins paragraphs with a blank line. A quote may match only that rendering, or match
+  // twice there and just once in the source. Neither gives us a unique byte range to narrow to.
+  if (trimmed.includes("\n\n")) {
+    const inText = hit.text.indexOf(trimmed)
+    if (inText >= 0 && (at < 0 || hit.text.indexOf(trimmed, inText + 1) >= 0)) return "keep"
+  }
   if (at < 0) return undefined
   if (at + needle.length > to || bytes.indexOf(needle, at + 1) >= 0) return "keep"
   return { start: at, end: at + needle.length }

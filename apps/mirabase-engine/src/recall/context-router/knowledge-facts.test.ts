@@ -276,6 +276,47 @@ describe("knowledgeHits with a fact that rests on several quotes", () => {
   })
 })
 
+describe("knowledgeHits across joined paragraphs", () => {
+  const memory = { id: "distill:ent_1:date", kind: "decision", text: "The release moved from March 5 to March 3." }
+  const run = (content: string, quotes: readonly string[]) => {
+    const spans = chunkSpans(content)
+    expect(spans).toHaveLength(1)
+    const chunk = hit(content, {
+      text: spans[0]!.text, projection: { kind: "fact", fact_id: memory.id, statement: memory.text },
+    })
+    return knowledgeHits({
+      task: "How did the release date change?", hits: [chunk], factMemories: new Map([[chunk.chunk_id, memory]]),
+      facts: new Map([[memory.id, { quotes, files: 1, independent: 1 }]]), eligible: () => true, label: () => "",
+    })
+  }
+
+  test("keeps a correction quoted across a paragraph break that chunking rewrites", () => {
+    const old = "Ship March 5."
+    const correction = "Correction.\n\nShip March 3."
+    for (const gap of ["\n\n\n", "\r\n\r\n", "\n\n　　"]) {
+      const content = old + "\nCorrection." + gap + "Ship March 3.\nUnrelated."
+      const [span] = chunkSpans(content)
+      expect(span?.text).toContain(correction)
+      expect(content).not.toContain(correction)
+      for (const quotes of [[old, correction], [correction, old]]) {
+        const result = run(content, quotes)
+        expect(result.marks.size).toBe(0)
+        expect(contextPassages(result.hits)[0]?.text).toContain("Ship March 3.")
+      }
+    }
+  })
+
+  test("keeps both copies if only one paragraph break matches the quote in the file", () => {
+    const quote = "Correction.\n\nShip March 3."
+    const content = "Archive.\n" + quote + "\nApproved.\nCorrection.\n\n\nShip March 3."
+    const [span] = chunkSpans(content)
+    expect(span!.text.split(quote)).toHaveLength(3)
+    const result = run(content, [quote])
+    expect(result.marks.size).toBe(0)
+    expect(contextPassages(result.hits)[0]?.text).toContain("Approved.")
+  })
+})
+
 describe("knowledgeHits in a text wrapped at a column", () => {
   const shown = (content: string, quote: string, task = "cart cache", overrides: Partial<ChunkHit> = {}): string => {
     const memory = { id: "distill:ent_1:one", kind: "summary", text: quote }
