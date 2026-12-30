@@ -40,6 +40,7 @@ const RULES: readonly Rule[] = [
   { when: "I went shopping in Shanghai", quote: "I went shopping in Shanghai", fact: { id: "shop", kind: "event", statement: "User went shopping in Shanghai." } },
   { when: "The opinion of my team was positive", quote: "The opinion of my team was positive", fact: { id: "opinion", kind: "event", statement: "User's team had a positive opinion." } },
   { when: "My salary there is 142k", quote: "My salary there is 142k", fact: { id: "pay", kind: "profile", statement: "User earns 142k a year." } },
+  { when: "I should book the venue", quote: "I should book the venue", fact: { id: "venue", kind: "task", statement: "User should book the venue.", status: "planned", validFrom: "2019-01-01T00:00:00Z" } },
   { when: "Since 2019 my salary has been 150k", quote: "Since 2019 my salary has been 150k", fact: { id: "pay_since", kind: "profile", statement: "User's salary has been 150k since 2019.", validFrom: "2019-01-01T00:00:00Z" } },
 ]
 
@@ -234,4 +235,45 @@ describe("the lifecycle sweep does not revive the merged twin of a forgotten kee
     expect(swept.revived).toBe(0)
     expect((await d4.admin.query<{ status: string }>("SELECT status FROM facts WHERE id = $1", [close])).rows[0]?.status).toBe("deleted")
   }, 120_000)
+})
+
+test.each([
+  ["trash", "2020-01-01T00:00:00.123Z"],
+  ["trash", at(10)],
+  ["planned", "2020-01-01T00:00:00.123Z"],
+  ["trash", undefined],
+  ["undo", "2020-01-01T00:00:00.123Z"],
+] as const)("restoring a source from the trash keeps the memory's validity (%s, valid_to %s)", async (route, end) => {
+  const o = await open()
+  const text = route === "planned" ? "I should book the venue." : "Since 2019 my salary has been 150k."
+  const entryId = await putFile(o, "/notes/plan.md", text + "\n")
+  type Memory = { id: string; status: string; valid_from?: string; valid_to?: string }
+  const { data } = await ok<{ data: Memory[] }>(await send(o, "GET", `/v2/memories?space_id=${TREE_SPACE}`))
+  expect(data).toHaveLength(1)
+  const path = `/v2/memories/${encodeURIComponent(data[0]?.id ?? "")}`
+  if (end !== undefined) await ok(await send(o, "PATCH", path, { valid_to: end }))
+  const before = await ok<Memory>(await send(o, "GET", path))
+  expect(before.status).toBe("confirmed")
+  if (end === undefined) expect(before.valid_to).toBeUndefined()
+  else expect(Date.parse(before.valid_to ?? "")).toBe(Date.parse(end))
+
+  let requestId: string | undefined
+  if (route === "undo") {
+    await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
+    requestId = (await forgetRequests(o))[0]?.id
+    expect(requestId).toBeDefined()
+  }
+  await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+  await processUntilIdle(o.fixture.engine)
+  if (requestId !== undefined) {
+    const undo = await ok<{ restored: Memory[] }>(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(requestId)}/undo`))
+    expect(undo.restored).toEqual([])
+  }
+  expect((await send(o, "GET", path)).status).toBe(404)
+  await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  await processUntilIdle(o.fixture.engine)
+  const after = await ok<Memory>(await send(o, "GET", path))
+  expect(after).toMatchObject({ id: before.id, status: before.status })
+  expect(after.valid_from).toBe(before.valid_from)
+  expect(after.valid_to).toBe(before.valid_to)
 })

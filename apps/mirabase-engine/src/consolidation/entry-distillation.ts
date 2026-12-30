@@ -5,7 +5,7 @@ import { normalizeMemoryText } from "../memory-store/fingerprint.js"
 import { isTruncatedFinishReason, ProviderCallsAbortedError, type ExtractionResult, type FactExtractor } from "../adapters/llm.js"
 import type { EvoEventTag } from "../memory-model/event-tags.js"
 import { replaceFactCustomFields } from "../memory/fact-custom-fields.js"
-import { ingestFacts } from "../memory/facts.js"
+import { ingestFacts, restoreClosedValidity } from "../memory/facts.js"
 import { entriesReadableBy } from "../memory/directive-reach.js"
 import {
   clearSuspendedStatus, confirmProvenance, recordMemoryRelations, readEntryMemorySupport, reanchorEntryProvenance, retireProvenance, trashEntryProvenance,
@@ -674,7 +674,11 @@ export async function reconcileEntryMemoriesOnPublish(
         ...(claim === undefined ? {} : { predicate: claim.predicate, polarity: claim.polarity, modality: claim.modality, explicitness: claim.explicitness }),
       }
     })
-    if (revived.length > 0) await ingestFacts(engine, revived)
+    if (revived.length > 0) {
+      await ingestFacts(engine, revived)
+      // The file is back, but a deadline set on a memory before it was suspended still applies.
+      await restoreClosedValidity(engine.db, engine.tenant, revived.map((fact) => fact.id))
+    }
     await clearSuspendedStatus(engine.db, engine.tenant, ids)
     const partition = input.relinkCell === true ? attributePartition((await engine.db.query<{ readonly collection_id: string | null; readonly memory_scope: string | null }>(
       "SELECT collection_id, memory_scope FROM entries WHERE tenant = $1 AND id = $2",

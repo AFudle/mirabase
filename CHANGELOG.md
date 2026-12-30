@@ -63,6 +63,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   entries with non-retryable `invalid_response`, and failing with `upload_incomplete` when a requested part is missing),
   rejects empty or white-space-only `ETag` headers on part `PUT`s with `upload_part_no_etag`, and completes in ascending
   part-number order.
+- Restoring a file from the trash keeps the end time set on each suspended memory. A restored memory could
+  previously lose its explicit `valid_to` and appear to apply again (#757).
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - MCP: `mira_forget` no longer says that a forgotten account memory can be restored, since forgetting one erases it
