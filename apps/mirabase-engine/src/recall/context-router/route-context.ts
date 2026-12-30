@@ -1397,7 +1397,7 @@ async function finishContextPack(input: {
     return {
       plan: packPlan, packId: traceId, context,
       finalCheck: () => confirmStillAuthorized({
-        engine, auth, request, allowedSpaces, filter, authority, boundary, refs, context, fresh, memoryView, plan: packPlan,
+        engine, auth, request, allowedSpaces, filter, authority, boundary, refs, context, fresh, memoryView, endedMemoryIds, plan: packPlan,
         entitySources: entitySourcesOf(context.items, entities), recheckKnowledge: knowledge.recheck,
       }),
       standingEntries: input.standingEntries,
@@ -1523,6 +1523,7 @@ async function confirmStillAuthorized(input: {
   readonly fresh: readonly FreshTextHit[]
   readonly memoryView: MemoryViewInput | undefined
   readonly plan: ContextPlan
+  readonly endedMemoryIds: ReadonlySet<string>
   readonly recheckKnowledge: (() => ReturnType<KnowledgeFactReader>) | undefined
   /** The entry versions behind the entity cards in the pack (`entity-route.ts`); checked on their own. */
   readonly entitySources?: readonly { readonly entry_id: string; readonly version_id: string }[]
@@ -1578,7 +1579,13 @@ async function confirmStillAuthorized(input: {
     const now = support?.get(id)
     return now === undefined || now.files !== sources?.files || now.independent !== sources?.independent
   })
-  const factChanged = currentFacts !== undefined && attached.some((memory) => currentFacts.get(memory.id)?.text !== memory.text)
+  // The statement and file may be unchanged when a writer closes the claim or its scheduled end arrives.
+  const checkedAt = Date.now()
+  const factChanged = currentFacts !== undefined && attached.some((memory) => {
+    const fact = currentFacts.get(memory.id)
+    return fact === undefined || fact.text !== memory.text || fact.valid_from !== memory.valid_from || fact.valid_to !== memory.valid_to
+      || (request.asOf === undefined && fact.valid_to !== undefined && !input.endedMemoryIds.has(memory.id) && Date.parse(fact.valid_to) <= checkedAt)
+  })
   // Entity cards are not passages: their own sources are checked above (`entityCardSourcesHeld`).
   const passageChanged = context.items.some((item) => item[ENTITY_CARD] === undefined && !live.has(entryKey(item.entry_id, item.version_id)))
   if (viewChanged || taskMemoryChanged || factChanged || countsChanged || !entitiesHeld || passageChanged) {

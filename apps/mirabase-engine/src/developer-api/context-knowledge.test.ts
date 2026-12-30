@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 
-import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
+import type { AnswerProvider, ExtractionResult, FactExtractor } from "../adapters/llm.js"
 import * as knowledge from "../cloud-api/knowledge-view.js"
 import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
@@ -27,8 +27,9 @@ const OFF = { ...ENV, MIRABASE_CONTEXT_KNOWLEDGE: "off" }
 const SPACE = `/v2/spaces/${TREE_SPACE}`
 const CONTEXT = "/v2/retrieval/context"
 
-const SCRIPT: readonly (readonly [quote: string, id: string, statement: string])[] = [
+const SCRIPT: readonly (readonly [quote: string, id: string, statement: string, validFrom?: string])[] = [
   ["The cart cache TTL is 300 seconds", "ttl", "The cart cache TTL is 300 seconds"],
+  ["Releases ship on 2019-10-03", "previous", "Releases ship on 2019-10-03", "2019-10-03T00:00:00Z"],
   ["Releases ship on 2026-10-03", "release", "Releases ship on 2026-10-03"],
   // The docs quickstart's file: a fact from its second line only.
   ["Tina owns the checklist.", "checklist", "Tina owns the launch checklist"],
@@ -38,8 +39,8 @@ const distiller: FactExtractor = {
   configured: true,
   extractFacts: (prompt: string): Promise<ExtractionResult> => {
     const event = promptEvent(prompt)
-    const memoryFacts = SCRIPT.flatMap(([quote, id, statement]) => !event.text.includes(quote) ? [] : [{
-      id, kind: "decision", statement, polarity: "positive", modality: "stated", explicitness: "explicit", sources: [{ rawEventId: event.id, quote }],
+    const memoryFacts = SCRIPT.flatMap(([quote, id, statement, validFrom]) => !event.text.includes(quote) ? [] : [{
+      id, kind: "decision", statement, validFrom, polarity: "positive", modality: "stated", explicitness: "explicit", sources: [{ rawEventId: event.id, quote }],
     }])
     return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
   },
@@ -60,10 +61,11 @@ afterEach(async () => {
   opened = undefined
 })
 
-async function open(env: Readonly<Record<string, string>>): Promise<Opened> {
+async function open(env: Readonly<Record<string, string>>, answerer?: AnswerProvider): Promise<Opened> {
   const fixture = await createApiKeyFixture({
     engineEnv: env, searchIndex: new FakeSearchIndex(), entryCentroidIndex: new FakeEntryCentroidIndex(),
     parsers: textParsers(), classifier: scriptedClassifier(),
+    ...(answerer === undefined ? {} : { answerer }),
     engineOverrides: {
       distiller,
       reranker: { model: "sync", rerank: (_query, candidates) => Promise.resolve(candidates.map((candidate) => ({ index: candidate.index, score: 0.9 }))) },
@@ -100,6 +102,57 @@ const pack = (at: Opened, task: string, extra: Readonly<Record<string, unknown>>
 const knowledgeItems = (body: Pack): readonly Item[] => body.items.filter((item) => item.selected_by === "knowledge")
 
 describe("knowledge items in the context pack", () => {
+  test.each(["context", "answer", "answer at expiry"] as const)("rechecks the release date's validity before returning the %s", async (mode) => {
+    const date = "Releases ship on 2019-10-03"
+    const question = "When do releases ship according to /plan.md?"
+    const until = mode === "answer at expiry" ? "2099-10-04T00:00:00.000000Z" : "2019-10-04T00:00:00.000000Z"
+    const at: Opened = await open(ON, {
+      async generateAnswer(_question, contexts) {
+        if (mode === "answer at expiry") clock.mockReturnValue(Date.parse(until))
+        else await close()
+        return { kind: "generated", answer: `${date} [${contexts[0]?.label}].` }
+      },
+    })
+    await write(at, "/plan.md", `# Plan\n\n${date}.\n`)
+    const read = async () => knowledgeItems(await pack(at, question)).find((item) => item.memory?.text === date)
+    const before = await read()
+    if (!before?.memory) throw new Error("expected a release memory")
+    expect(before.memory).not.toHaveProperty("valid_to")
+    const route = `/v2/memories/${encodeURIComponent(before.memory.id)}`
+    const close = async () => {
+      await ok(await send(at, "PATCH", route, { valid_to: until }))
+    }
+
+    const clock = vi.spyOn(Date, "now")
+    try {
+      if (mode === "context") {
+        // Close the memory after the first read. Neither the file nor the statement changes.
+        const load = knowledge.readContextKnowledgeFacts
+        const facts = vi.spyOn(knowledge, "readContextKnowledgeFacts").mockImplementationOnce(async (...args) => {
+          const result = await load(...args)
+          await close()
+          return result
+        })
+        try {
+          expect(await read()).toMatchObject({
+            version_id: before.version_id, memory: { id: before.memory.id, valid_to: until },
+            flags: expect.arrayContaining([{ type: "stale" }]),
+          })
+        } finally {
+          facts.mockRestore()
+        }
+      } else {
+        if (mode === "answer at expiry") await close()
+        const response = await send(at, "POST", "/v2/retrieval/answer", { question, tier: "fast" })
+        expect(response.status).toBe(409)
+        expect(await response.json()).toMatchObject({ error: { code: "evidence_changed" } })
+      }
+      expect(await read()).toMatchObject({ memory: { id: before.memory.id, valid_to: until } })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   test("a late edit to a second file cannot corroborate the date in a context pack", async () => {
     const at = await open(ON)
     const writer = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] }) }

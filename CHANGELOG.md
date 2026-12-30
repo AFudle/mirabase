@@ -71,6 +71,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   (#512).
 - `@mirabase/migrate`: write keys now include the item's state-log history (aliases and undone records included), so
   repeated file edits and re-imports after undo within 24 hours write the file instead of replaying an old response.
+- Context and answer recheck the validity of attached memories before returning. A memory that
+  expires during packing or generation now triggers the existing retry or evidence change error (#751).
 - Search omits a file's confirmed statements while an edit waits to publish. Search, context and answer
   also omit a statement when any of its supporting quotes goes stale, even if another quote survives.
   Context packs and semantic knowledge searches stop counting the edited file as independent
