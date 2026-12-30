@@ -330,10 +330,11 @@ describe("knowledgeHits across joined paragraphs", () => {
 
   test("keeps a correction when chunking turns a lone carriage return into a newline", () => {
     const old = "Ship March 5.", quote = "Correction.\nShip March 3."
-    const content = old + "\nCorrection.\rShip March 3.\nUnrelated."
+    const rawQuote = "Correction.\rShip March 3."
+    const content = old + "\n" + rawQuote + "\nUnrelated."
     expect(chunkSpans(content)[0]?.text).toContain(quote)
     expect(run(content, [old, quote]).marks.size).toBe(0)
-    expect(run(content, [old, quote.replace("\n", "\r")]).marks.size).toBe(1)
+    expect(run(content, [old, rawQuote]).marks.size).toBe(1)
   })
 
   test("keeps both copies if only one paragraph break matches the quote in the file", () => {
