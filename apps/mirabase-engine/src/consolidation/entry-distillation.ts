@@ -630,6 +630,7 @@ export async function reconcileEntryMemoriesOnPublish(
     readonly entryId: string
     readonly versionId: string
     readonly willDistill: () => Promise<boolean>
+    readonly applyDirectives: boolean
     /**
      * `/v2` attribute timelines are on (`MIRABASE_MEMORY_EVIDENCE`): memories brought back from the trash are relinked
      * in the entry's own cell, trying its lock for at most `BRIEF_CELL_LOCK_WAIT_MS` (then the relink is deferred to the
@@ -666,7 +667,8 @@ export async function resumeEntryMemories(
   input: {
     readonly entryId: string
     readonly relinkCell?: boolean
-    readonly inPlace?: { readonly entry: SuppressionEntry; readonly applyDirectives: boolean }
+    readonly inPlace?: SuppressionEntry
+    readonly applyDirectives: boolean
   },
   suspended: readonly SuspendedFact[],
 ): Promise<void> {
@@ -699,17 +701,19 @@ export async function resumeEntryMemories(
         ...(claim === undefined ? {} : { predicate: claim.predicate, polarity: claim.polarity, modality: claim.modality, explicitness: claim.explicitness }),
       }
     })
-    // The file was out of reach when a copy of a sentence was forgotten or erased in another entry.
-    let revived: readonly MemoryFactInput[] = pending
-    if (input.inPlace !== undefined) {
-      const { entry } = input.inPlace
-      const allowed = await withoutSuppressedFacts(engine, entry, pending)
-      const forgotten = await forgottenThroughApi(engine, entry, allowed)
-      revived = allowed.filter((fact) => !forgotten.held.has(fact.id) && !forgotten.dropped.has(fact.id))
-      const kept = new Set(revived.map((fact) => fact.id))
-      const blocked = pending.map((fact) => fact.id).filter((id) => !kept.has(id))
-      await retireProvenance(engine.db, engine.tenant, { entryId: entry.id, memoryIds: blocked, reason: "retired" })
-    }
+    // A request made while the file was in the trash could only reach a copy in another entry.
+    // Recheck the same cell before restoring, whether or not cleanup made us publish again.
+    const entry = input.inPlace ?? (await engine.db.query<SuppressionEntry>(
+      "SELECT id, collection_id, memory_scope FROM entries WHERE tenant = $1 AND id = $2",
+      [engine.tenant, input.entryId],
+    )).rows[0]
+    if (entry === undefined) throw new Error("Missing entry while restoring its memories")
+    const allowed = await withoutSuppressedFacts(engine, entry, pending)
+    const forgotten = await forgottenThroughApi(engine, entry, allowed)
+    const revived = allowed.filter((fact) => !forgotten.held.has(fact.id) && !forgotten.dropped.has(fact.id))
+    const kept = new Set(revived.map((fact) => fact.id))
+    const blocked = pending.map((fact) => fact.id).filter((id) => !kept.has(id))
+    await retireProvenance(engine.db, engine.tenant, { entryId: entry.id, memoryIds: blocked, reason: "retired" })
     if (revived.length > 0) {
       // Before cleanup the original spans are intact. Rewriting them could pick an archived copy of the quote.
       await ingestFacts(engine, revived, input.inPlace ? { provenance: "manual" } : {})
@@ -717,13 +721,10 @@ export async function resumeEntryMemories(
       await restoreClosedValidity(engine.db, engine.tenant, revived.map((fact) => fact.id))
     }
     await clearSuspendedStatus(engine.db, engine.tenant, ids)
-    const partition = input.relinkCell === true ? attributePartition(input.inPlace?.entry ?? (await engine.db.query<{ readonly collection_id: string | null; readonly memory_scope: string | null }>(
-      "SELECT collection_id, memory_scope FROM entries WHERE tenant = $1 AND id = $2",
-      [engine.tenant, input.entryId],
-    )).rows[0]) : undefined
+    const partition = input.relinkCell === true ? attributePartition(entry) : undefined
     // A new request may cover the fact since the undo. Apply it before relinking the attribute timeline.
-    const spaceId = input.inPlace?.entry.collection_id
-    if (input.inPlace?.applyDirectives && spaceId != null && revived.length > 0) {
+    const spaceId = entry.collection_id
+    if (input.applyDirectives && spaceId !== null && revived.length > 0) {
       await applyUserDirectives(engine, { spaceId, written: [], factIds: revived.map((fact) => fact.id) })
     }
     // Defer a contended relink so it does not hold the publish or restore transaction open.

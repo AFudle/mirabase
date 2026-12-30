@@ -67,7 +67,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   previously lose its explicit `valid_to` and appear to apply again. An unrelated edit after restore also
   keeps the end time when extraction spells the same start time differently (#757). If you undo a forget
   request while the only source is in the trash, restoring the same file before cleanup now brings the
-  memory back with its original dates unless another request still covers it (#759).
+  memory back with its original dates (#759). Both before and after cleanup, the restore checks for
+  a later request to forget or erase the same statement.
 - **Self-hosting**: `./scripts/self-host.sh agent --starter` now reports that there is no root key to read when Docker is
   not running. Before, it failed with exit code 1 and no message.
 - MCP: `mira_forget` no longer says that a forgotten account memory can be restored, since forgetting one erases it

@@ -331,7 +331,7 @@ test("an immediate restore revives only the memory whose forget request was undo
   expect(restored).toMatchObject({ id: pay?.memories[0]?.id, text: "User earns 142k a year." })
 })
 
-test("a second forget request issued in the trash still covers the restored fact", async () => {
+test.each(["before", "after"])("a second forget request issued in the trash still covers the restored fact (%s cleanup)", async (when) => {
   const o = await open()
   const entryId = await putFile(o, "/notes/pay.md", "Since 2019 my salary has been 150k.\n")
   await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
@@ -340,25 +340,33 @@ test("a second forget request issued in the trash still covers the restored fact
   expect(memoryId).toBeDefined()
   const path = `/v2/memories/${encodeURIComponent(memoryId ?? "")}`
   await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
-  // Process the conversation without cleaning up the file.
-  const postponed = await o.fixture.admin.query(
-    "UPDATE jobs SET run_after = now() + interval '1 hour' WHERE entry_id = $1 AND stage = 'cleanup' AND status = 'queued' RETURNING id",
-    [entryId],
-  )
-  expect(postponed.rows).toHaveLength(1)
+  if (when === "after") {
+    await processUntilIdle(o.fixture.engine)
+  } else {
+    // Process the conversation without cleaning up the file.
+    const postponed = await o.fixture.admin.query(
+      "UPDATE jobs SET run_after = now() + interval '1 hour' WHERE entry_id = $1 AND stage = 'cleanup' AND status = 'queued' RETURNING id",
+      [entryId],
+    )
+    expect(postponed.rows).toHaveLength(1)
+  }
   await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(first?.id ?? "")}/undo`))
   await talk(o, "s-2", 6, "Please forget my salary details.")
   const [second] = await forgetRequests(o)
   expect(second?.id).toBeDefined()
   expect(second?.id).not.toBe(first?.id)
   await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  if (when === "after") await processUntilIdle(o.fixture.engine)
   expect((await send(o, "GET", path)).status).toBe(404)
   expect(await provenance(o, "User's salary has been 150k since 2019.")).toEqual(["retired:user_request"])
   await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(second?.id ?? "")}/undo`))
   expect((await send(o, "GET", path)).status).toBe(200)
 })
 
-test.each(["forget", "erase"] as const)("an immediate restore respects a later API %s of the same sentence", async (mode) => {
+test.each([
+  ["forget", "before"], ["erase", "before"],
+  ["forget", "after"], ["erase", "after"],
+] as const)("restoring a file respects a later API %s of the same sentence (%s cleanup)", async (mode, when) => {
   const o = await open()
   const first = await putFile(o, "/notes/first.md", "My salary there is 142k a year.\n")
   const second = await putFile(o, "/notes/second.md", "Another note.\nMy salary there is 142k a year.\n")
@@ -371,6 +379,7 @@ test.each(["forget", "erase"] as const)("an immediate restore respects a later A
   const pathA = `/v2/memories/${encodeURIComponent(a.id)}`
   const pathB = `/v2/memories/${encodeURIComponent(b.id)}`
   await ok(await send(o, "DELETE", `/v2/entries/${first}`))
+  if (when === "after") await processUntilIdle(o.fixture.engine)
   const undo = await ok<{ restored: { id: string }[] }>(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(request.id)}/undo`))
   expect(undo.restored.map((memory) => memory.id)).toEqual([b.id])
   expect((await send(o, "GET", pathA)).status).toBe(404)

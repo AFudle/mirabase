@@ -560,6 +560,7 @@ export async function scheduleDistillAfterPublish(
     versionId: job.versionId,
     willDistill: () => distillSchedulable(tx, engine, job),
     relinkCell: memoryEvidenceEnabled(engine.env),
+    applyDirectives: developerApiEnabled(engine.env) && directiveMode(engine.env) === "apply",
   })
   // A new id for every publish: the same version can be published again (a restore from trash reruns it), and an id
   // derived from (tenant, entry, version) would hit the old job's primary key and be silently dropped by
@@ -614,6 +615,7 @@ export async function reconcileDistillationWithoutPublish(
     versionId: input.versionId,
     willDistill: () => Promise.resolve(false),
     relinkCell: memoryEvidenceEnabled(engine.env),
+    applyDirectives: developerApiEnabled(engine.env) && directiveMode(engine.env) === "apply",
   })
 }
 
@@ -623,7 +625,7 @@ export async function resumeDistillationBeforeCleanup(
 ): Promise<void> {
   await resumeEntryMemories(inTenantTransaction(engine, engine.tenant, tx), {
     entryId: entry.id, relinkCell: memoryEvidenceEnabled(engine.env),
-    inPlace: { entry, applyDirectives: directiveMode(engine.env) === "apply" },
+    inPlace: entry, applyDirectives: directiveMode(engine.env) === "apply",
   }, suspended)
 }
 
