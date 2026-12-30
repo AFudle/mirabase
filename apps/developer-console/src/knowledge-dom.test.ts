@@ -527,6 +527,41 @@ for (const [label, stale, truncated, status, expected] of [
   })
 }
 
+test("the fact inspector offers no actions on another member of the same statement", async () => {
+  history.replaceState(null, "", "/knowledge?open=fact:chosen")
+  const sentence = "Releases ship on 2019-10-03"
+  const { api, reviews } = backend({ topics: false, evidence: { stale: [true] }, facts: [
+    fact("chosen", "x", { text: sentence, status: "candidate" }),
+    fact("earlier", "x", { text: sentence, status: "confirmed" }),
+  ] })
+  // Two files state the same fact. Only the first read returns the other file's memory as the representative.
+  let attempts = 0
+  const fetchDetail: typeof fetch = (input, init) => {
+    const url = new URL(String(input))
+    if (decodeURIComponent(url.pathname) === "/v2/knowledge/items/fact:chosen") {
+      attempts += 1
+      if (attempts === 1) url.pathname = "/v2/knowledge/items/fact%3Aearlier"
+    }
+    return api.fetch(url.href, init)
+  }
+  const host = await mount({ ...api, fetch: fetchDetail }, ONE_LIST)
+  await until("group evidence", () => /Quote of earlier/u.test(text(host.querySelector('[data-testid="inspector"]'))))
+  await settle()
+  const inspector = inspectorOf(host)
+  assert.equal(attempts, 1)
+  assert.deepEqual(verbsIn(host), [])
+  absent(inspector.querySelector(".x-kn-fact-state"))
+  assert.match(text(inspector), /another memory/iu)
+  assert.match(text(inspector), /The quotes shown are out of date/u)
+  await click(button(inspector, "Retry"))
+  await until("selected memory", () => /Quote of chosen/u.test(text(inspector)) && verbsIn(host).includes("confirm"))
+  assert.equal(attempts, 2)
+  assert.equal(text(inspector.querySelector(".x-kn-fact-state")), "To review")
+  assert.deepEqual(verbsIn(host), ["confirm", "reject", "correct"])
+  assert.doesNotMatch(text(inspector), /Quote of earlier/u)
+  assert.deepEqual(reviews, [])
+})
+
 test("a fact that no longer exists says so, without a Retry", async () => {
   history.replaceState(null, "", "/knowledge?open=fact:gone")
   const { api } = backend({ topics: false, facts: [fact("m1", "x")] })

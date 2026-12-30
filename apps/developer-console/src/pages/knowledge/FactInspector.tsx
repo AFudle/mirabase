@@ -69,10 +69,13 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
     return () => { live = false }
   }, [client, itemId, turn])
   const now: Read = read.for === itemId ? read.value : { state: "loading" }
-  const fact = now.state === "ready" ? now.fact : undefined
+  // A group can be opened by any member id. Its quotes describe the group, but only the selected memory
+  // can supply a review state, related memories or a target for a decision.
+  const group = now.state === "ready" ? now.fact : undefined
+  const fact = group?.id === itemId && `fact:${group.memory_id}` === itemId ? group : undefined
 
   // The evidence budget may omit quotes. Only describe the ones we can show.
-  const evidence = fact?.evidence ?? []
+  const evidence = group?.evidence ?? []
   const stale = evidence.length > 0 && evidence.every((quote) => quote.stale)
   const linking = features?.has(MEMORY_LINKING_FEATURE) === true
   const memoryId = fact?.memory_id
@@ -111,7 +114,7 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
   // A question is about the fact it was asked on: Previous and Next take it back.
   const takeBack = useRef(run.cancel)
   takeBack.current = run.cancel
-  useEffect(() => { takeBack.current() }, [itemId])
+  useEffect(() => { takeBack.current() }, [itemId, memoryId])
   const press = (verbId: string) => (): void | false => {
     const verb = focusInList() ? undefined : verbs.menu.find((item) => item.id === verbId)
     if (verb === undefined) return false
@@ -119,11 +122,12 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
   }
   useKeys("page", { y: press("confirm"), n: press("reject"), e: press("correct"), Delete: press("forget") })
 
+  const retry = <button type="button" className="x-button" onClick={() => { setTurn((value) => value + 1) }}>{t("common.retry")}</button>
   const gone = now.state === "failed" && now.error instanceof ApiError && now.error.status === 404
   return (
     <Inspector
       icon="fact" title={t("x.kind.fact")} crumb={fact === undefined ? undefined : kindText(fact.kind, language)} parent={parent} verbs={verbs} onStep={onStep}
-      foot={run.asking === undefined
+      foot={run.asking === undefined || fact === undefined
         // Nothing to do on it (just decided, or a viewer): no empty foot.
         ? verbs.menu.length === 0 ? null : <VerbButtons key={itemId} set={verbs} list="foot" />
         : <ConfirmFoot text={run.asking.text} danger={run.asking.verb.danger === true} onConfirm={run.confirm} onCancel={run.cancel} />}
@@ -137,19 +141,27 @@ export function FactInspector({ api, session, space, features, id, parent, onSte
           : isKeyOnly(now.error)
             ? <StateBlock tone="limited" title={s("kn.session")} />
             : (
-              <StateBlock tone="error" title={s("kn.failedRead")} action={<button type="button" className="x-button" onClick={() => { setTurn((value) => value + 1) }}>{t("common.retry")}</button>}>
+              <StateBlock tone="error" title={s("kn.failedRead")} action={retry}>
                 {errorText(now.error)}
               </StateBlock>
             )
       )}
-      {fact !== undefined && (
+      {group !== undefined && (
         <>
-          <p className="x-kn-fact-text"><Sentence text={fact.text} /></p>
-          <p className="x-kn-fact-state">
-            {fact.status === "candidate"
-              ? <FactState fact={fact} settled={settled} />
-              : stale ? s("kn.quotesStale") : t("x.status.confirmed")}
-          </p>
+          <p className="x-kn-fact-text"><Sentence text={group.text} /></p>
+          {fact === undefined
+            ? (
+              <StateBlock tone="limited" title={s("kn.otherMember")} action={retry}>
+                {stale ? s("kn.quotesStale") : undefined}
+              </StateBlock>
+            )
+            : (
+              <p className="x-kn-fact-state">
+                {fact.status === "candidate"
+                  ? <FactState fact={fact} settled={settled} />
+                  : stale ? s("kn.quotesStale") : t("x.status.confirmed")}
+              </p>
+            )}
           <h3 className="x-kn-label">{s("kn.cameFrom")}</h3>
           {evidence.length === 0 && <p className="x-kn-note">{s("kn.noQuote")}</p>}
           <ul className="x-kn-evidence">
