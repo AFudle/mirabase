@@ -47,6 +47,7 @@ const RULES: readonly Rule[] = [
 const DIRECTIVES: readonly { readonly when: string; readonly keywords: string; readonly id: string }[] = [
   { when: "Please forget my PIN", keywords: "PIN", id: "forget_pin" },
   { when: "Please forget what I told you about my salary", keywords: "salary", id: "forget_pay" },
+  { when: "Please forget my salary details", keywords: "salary", id: "forget_details" },
 ]
 
 /** Facts for the scripted sentences; a directive's time is the stamp of the message that asks (as the prompt says). */
@@ -243,6 +244,7 @@ test.each([
   ["planned", "2020-01-01T00:00:00.123Z"],
   ["trash", undefined],
   ["undo", "2020-01-01T00:00:00.123Z"],
+  ["undo-before-cleanup", "2020-01-01T00:00:00.123Z"],
 ] as const)("restoring a source from the trash keeps the memory's validity (%s, valid_to %s)", async (route, end) => {
   const o = await open()
   const text = route === "planned" ? "I should book the venue." : "Since 2019 my salary has been 150k."
@@ -258,13 +260,13 @@ test.each([
   else expect(Date.parse(before.valid_to ?? "")).toBe(Date.parse(end))
 
   let requestId: string | undefined
-  if (route === "undo") {
+  if (route === "undo" || route === "undo-before-cleanup") {
     await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
     requestId = (await forgetRequests(o))[0]?.id
     expect(requestId).toBeDefined()
   }
   await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
-  await processUntilIdle(o.fixture.engine)
+  if (route !== "undo-before-cleanup") await processUntilIdle(o.fixture.engine)
   if (requestId !== undefined) {
     const undo = await ok<{ restored: Memory[] }>(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(requestId)}/undo`))
     expect(undo.restored).toEqual([])
@@ -300,4 +302,84 @@ test("an edit that leaves a restored claim unchanged keeps its explicit end time
   await putFile(o, file, "One more note.\n" + text)
   const after = await read()
   expect(after).toMatchObject({ id: before.id, text: before.text, valid_from: before.valid_from, valid_to: before.valid_to })
+})
+
+test("an immediate restore revives only the memory whose forget request was undone", async () => {
+  const o = await open()
+  const entryId = await putFile(o, "/notes/mixed.md", "My PIN is 4321.\nMy salary there is 142k a year.\n")
+  await talk(o, "s-1", 5, "Please forget my PIN.")
+  await talk(o, "s-2", 6, "Please forget what I told you about my salary.")
+  const requests = await forgetRequests(o)
+  const pin = requests.find((request) => request.keywords[0] === "pin")
+  const pay = requests.find((request) => request.keywords[0] === "salary")
+  expect(pin?.memories.map((memory) => memory.text)).toEqual(["User's PIN is 4321."])
+  expect(pay?.memories.map((memory) => memory.text)).toEqual(["User earns 142k a year."])
+  const reader = await o.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read"] })
+
+  await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+  const denied = await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(pin?.id ?? "")}/undo`, undefined, reader.token)
+  expect(denied.status).toBe(403)
+  const undo = await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(pay?.id ?? "")}/undo`))
+  expect(undo["restored"]).toEqual([])
+  await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  await processUntilIdle(o.fixture.engine)
+
+  expect((await send(o, "GET", `/v2/memories/${encodeURIComponent(pin?.memories[0]?.id ?? "")}`)).status).toBe(404)
+  expect(await provenance(o, "User's PIN is 4321.")).toEqual(["retired:user_request"])
+  expect((await forgetRequests(o)).map((request) => request.id)).toEqual([pin?.id])
+  const restored = await ok(await send(o, "GET", `/v2/memories/${encodeURIComponent(pay?.memories[0]?.id ?? "")}`))
+  expect(restored).toMatchObject({ id: pay?.memories[0]?.id, text: "User earns 142k a year." })
+})
+
+test("a second forget request issued in the trash still covers the restored fact", async () => {
+  const o = await open()
+  const entryId = await putFile(o, "/notes/pay.md", "Since 2019 my salary has been 150k.\n")
+  await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
+  const [first] = await forgetRequests(o)
+  const memoryId = first?.memories[0]?.id
+  expect(memoryId).toBeDefined()
+  const path = `/v2/memories/${encodeURIComponent(memoryId ?? "")}`
+  await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+  // Process the conversation without cleaning up the file.
+  const postponed = await o.fixture.admin.query(
+    "UPDATE jobs SET run_after = now() + interval '1 hour' WHERE entry_id = $1 AND stage = 'cleanup' AND status = 'queued' RETURNING id",
+    [entryId],
+  )
+  expect(postponed.rows).toHaveLength(1)
+  await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(first?.id ?? "")}/undo`))
+  await talk(o, "s-2", 6, "Please forget my salary details.")
+  const [second] = await forgetRequests(o)
+  expect(second?.id).toBeDefined()
+  expect(second?.id).not.toBe(first?.id)
+  await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  expect((await send(o, "GET", path)).status).toBe(404)
+  expect(await provenance(o, "User's salary has been 150k since 2019.")).toEqual(["retired:user_request"])
+  await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(second?.id ?? "")}/undo`))
+  expect((await send(o, "GET", path)).status).toBe(200)
+})
+
+test.each(["forget", "erase"] as const)("an immediate restore respects a later API %s of the same sentence", async (mode) => {
+  const o = await open()
+  const first = await putFile(o, "/notes/first.md", "My salary there is 142k a year.\n")
+  const second = await putFile(o, "/notes/second.md", "Another note.\nMy salary there is 142k a year.\n")
+  await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
+  const [request] = await forgetRequests(o)
+  expect(request?.memories).toHaveLength(2)
+  const a = request?.memories.find((memory) => memory.id.startsWith(`distill:${first}:`))
+  const b = request?.memories.find((memory) => memory.id.startsWith(`distill:${second}:`))
+  if (!request || !a || !b) throw new Error("expected one forgotten memory per file")
+  const pathA = `/v2/memories/${encodeURIComponent(a.id)}`
+  const pathB = `/v2/memories/${encodeURIComponent(b.id)}`
+  await ok(await send(o, "DELETE", `/v2/entries/${first}`))
+  const undo = await ok<{ restored: { id: string }[] }>(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(request.id)}/undo`))
+  expect(undo.restored.map((memory) => memory.id)).toEqual([b.id])
+  expect((await send(o, "GET", pathA)).status).toBe(404)
+
+  const removed = await ok(await send(o, "DELETE", mode === "forget" ? pathB : pathB + "?mode=erase"))
+  expect(removed).toMatchObject({ memory_id: b.id, status: mode === "forget" ? "forgotten" : "erased" })
+  expect((await send(o, "GET", pathB)).status).toBe(404)
+  await ok(await send(o, "POST", `/v2/entries/${first}/restore`))
+  await processUntilIdle(o.fixture.engine)
+  expect((await send(o, "GET", pathA)).status).toBe(404)
+  expect(await memoryTexts(o)).not.toContain(a.text)
 })
