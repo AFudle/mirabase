@@ -251,6 +251,16 @@ describe("knowledgeHits with a fact that rests on several quotes", () => {
     expect(run(["他那孽子马雄，几次想要重理旧业", "虎爪山王马天豹"]).hits[0]?.text).toBe(result.hits[0]?.text)
   })
 
+  test("keeps the passage when a second supporting quote starts in the chunk and ends beyond it", () => {
+    const text = story.slice(0, story.indexOf("，几次"))
+    const second = "他那孽子马雄，几次想要重理旧业"
+    const result = run(["虎爪山王马天豹", second], {
+      text, locator: { ...hit(story).locator!, charEnd: Buffer.byteLength(text) },
+    })
+    expect(result.marks.size).toBe(0)
+    expect(contextPassages(result.hits)[0]?.text).toContain(second)
+  })
+
   test("a quote outside the chunk is not shown: the item is the quotes that lie in the chunk", () => {
     const cut = Buffer.byteLength(story.slice(0, story.indexOf("他那孽子")))
     const result = run(["虎爪山王马天豹", "他那孽子马雄，几次想要重理旧业"], {

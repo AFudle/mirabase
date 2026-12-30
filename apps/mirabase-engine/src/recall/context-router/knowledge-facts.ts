@@ -59,8 +59,8 @@ export type KnowledgeFactReader = (facts: readonly { readonly factId: string; re
 /** What the pack shows of a knowledge item beside its quote: the fact and its source counts. */
 export type KnowledgeMark = { readonly factId: string; readonly files: number; readonly independent: number }
 
-/** A unique verbatim range in this chunk, or undefined when it holds no complete copy. */
-function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; readonly end: number } | "repeated" | undefined {
+/** A unique complete range, "keep" for a split or repeated quote, or undefined if no copy starts here. */
+function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; readonly end: number } | "keep" | undefined {
   const content = hit.context?.content
   const from = hit.locator?.charStart
   const to = hit.locator?.charEnd
@@ -71,8 +71,8 @@ function quoteRange(hit: ChunkHit, quote: string): { readonly start: number; rea
   // A citation belongs to the chunk where it starts, even if its last bytes are in the next chunk.
   const bytes = Buffer.from(content).subarray(0, to + needle.length - 1)
   const at = bytes.indexOf(needle, from)
-  if (at < 0 || at + needle.length > to) return undefined
-  if (bytes.indexOf(needle, at + 1) >= 0) return "repeated"
+  if (at < 0) return undefined
+  if (at + needle.length > to || bytes.indexOf(needle, at + 1) >= 0) return "keep"
   return { start: at, end: at + needle.length }
 }
 
@@ -364,7 +364,7 @@ export function knowledgeHits(input: {
     const located = []
     for (const quote of fact.quotes) {
       const range = quoteRange(hit, quote)
-      if (range === "repeated") return hit
+      if (range === "keep") return hit
       if (range !== undefined) located.push(range)
     }
     if (located.length === 0 || hit.locator == null) return hit
