@@ -60,8 +60,9 @@ Template for each release. Keep the headings in this order and leave out the emp
   Changing `March 3` to `March 30` marks the old quote stale unless it still appears elsewhere. The next extraction
   skips partial numbers inside its windows and can link the superseded date to its replacement (#735).
   Repeating the quote or adding a source with only an event ID or ellipses cannot confirm a truncated number. This applies
-  across line breaks. A complete date elsewhere still counts when only one of the two
-  sentences wraps before its final period. Repeating the quote with different spacing cannot turn the dot
+  across line breaks and to copies with surrounding ellipses, typographic quotes or dashes.
+  A complete date elsewhere still counts when only one sentence wraps before its final period.
+  Repeating the quote with different spacing cannot turn the dot
   in `.NET` or `.5` into evidence for a partial date, even when the source omits the final period (#738).
 - TypeScript, Python and Go SDKs: repeating a multipart upload with the same idempotency key after a crash now continues
   with the parts that arrived, where it used to fail with `upload_incomplete`. Each SDK reads `received` from initial

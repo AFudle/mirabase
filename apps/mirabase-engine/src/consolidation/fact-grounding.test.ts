@@ -163,6 +163,8 @@ describe("a statement copied from its quotes", () => {
     ["The launch is on March 30.", "THE LAUNCH IS ON MARCH 3", "The launch is on March 3."],
     ["13 March is the deadline.", "3 March is the deadline.", "3 March is the deadline"],
     ["费用为 1200。", "费用为 120。", "费用为 120。"],
+    ["The launch date — March 30.", "The launch date - March 3", "The launch date — March 3."],
+    ["The “Atlas” launch is March 30.", 'The "Atlas" launch is March 3', 'The "Atlas" launch is March 3.'],
     ["费用为 1200。", "费用为 120。", "费用为 120."],
     ["The launch is on March 30.", "The launch is on March 3", "The launch is on March 3\n."],
     ["The launch is on March 30.", "The launch is on March 3 .", "The launch is on March 3 ."],
@@ -298,6 +300,27 @@ describe("a statement copied from its quotes", () => {
     }
     // With no quote to truncate, ordinary word overlap still applies.
     expect(factGrounding(source, { ...fact(source), sources: [empty] }).grounded).toBe(true)
+  })
+
+  test.each(["…", "...", " … \n"])("omissions around a copied date add no support (%j)", (mark) => {
+    const date = "The launch is on March 3"
+    for (const copy of [date + mark, mark + date, mark + date + mark]) {
+      for (const quotes of [[copy], [date, copy], [copy, date]]) {
+        const input = { ...fact(date), sources: quotes.map((quote) => ({ rawEventId: "ent_1", quote })) }
+        expect(factGrounding(date + "0.", input)).toMatchObject({ grounded: false, quoted: false })
+        expect(factGrounding(date + "0.\n" + date + ".", input).grounded).toBe(true)
+      }
+    }
+  })
+
+  test("a second copy without a stop cannot turn a rehearsal into the launch", () => {
+    const bare = "3 March is the launch"
+    const source = "13 March is the launch.\n3 March is the launch rehearsal."
+    for (const quotes of [[bare, bare + "."], [bare + " .", bare]]) {
+      const input = { ...fact(bare + "."), sources: quotes.map((quote) => ({ rawEventId: "ent_1", quote })) }
+      expect(factGrounding(source, input).grounded).toBe(false)
+      expect(factGrounding(source + "\n" + bare, input).grounded).toBe(true)
+    }
   })
 
   test("a second quote can independently support the statement", () => {

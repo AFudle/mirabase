@@ -426,7 +426,7 @@ describe("file → memory sync matrix", () => {
     }
   }
 
-  test.each([false, true, "…"])("a distiller copying a partial date cannot confirm it on ingestion or after an edit (repeat event: %s)", async (repeat) => {
+  test.each([false, true, "…", "The launch is on March 3…"])("a distiller copying a partial date cannot confirm it on ingestion or after an edit (repeat event: %s)", async (repeat) => {
     const date = "The launch is on March 3"
     const venue = "The venue is Oslo."
     const o = await open(ENV, copiedLaunch(date, venue, repeat))

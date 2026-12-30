@@ -137,9 +137,13 @@ function dominantScript(text: string): string | undefined {
   return undefined
 }
 
-/** Without whitespace and with one form of quotation marks and dashes: how a model alters a quote without meaning to. */
+// Models often change the typography of a quote. These substitutions preserve offsets.
+function plainPunctuation(text: string): string {
+  return text.replace(/[“”„«»「」『』]/gu, "\"").replace(/[‘’]/gu, "'").replace(/[‐‑‒–—―]/gu, "-")
+}
+
 function squeeze(text: string): string {
-  return normalized(text).replace(/[\s​]+/gu, "").replace(/[“”„«»「」『』]/gu, "\"").replace(/[‘’]/gu, "'").replace(/[‐‑‒–—―]/gu, "-")
+  return plainPunctuation(normalized(text).replace(/[\s​]+/gu, ""))
 }
 
 function cjkShare(parts: Tokens): number {
@@ -150,7 +154,7 @@ function cjkShare(parts: Tokens): number {
 
 // Preserve separators between numbers. Removing all whitespace would turn "1 3" into "13".
 function spaced(text: string): string {
-  return text.replace(/\s+/gu, " ")
+  return plainPunctuation(text.replace(/[\s\u200b]+/gu, " "))
 }
 
 // Keep the same offsets as spaced(), retaining a line break in each whitespace
@@ -158,7 +162,7 @@ function spaced(text: string): string {
 function lineEnds(content: string, fold = false): (end: number) => boolean {
   let lines: string | undefined
   return (end) => {
-    lines ??= (fold ? content.toLowerCase() : content).trimEnd().replace(/\s+/gu, (run) => /[\r\n\u2028\u2029]/u.test(run) ? "\n" : " ")
+    lines ??= (fold ? content.toLowerCase() : content).replace(/[\s\u200b]+/gu, (run) => /[\r\n\u2028\u2029]/u.test(run) ? "\n" : " ").trimEnd()
     return end === lines.length || lines[end] === "\n"
   }
 }
@@ -194,13 +198,11 @@ function quoteWeight(part: string): number {
   return weight
 }
 
-function quoteParts(quote: string): string[] {
-  return quote.split(/\.{3,}|…+/u).map(squeeze).filter((part) => part !== "")
-}
+const OMISSION = /\.{3,}|…+/u
 
 /** Whether the quote stands in the source; a quote shortened with an ellipsis stands when every part does. */
 function quoteStands(source: SourceIndex, quote: string): boolean {
-  const parts = quoteParts(quote)
+  const parts = quote.split(OMISSION).map(squeeze).filter((part) => part !== "")
   if (parts.length === 0 || parts.reduce((sum, part) => sum + quoteWeight(part), 0) < MIN_QUOTE_CHARS) return false
   return parts.every((part) => source.squeezed.includes(part))
 }
@@ -264,26 +266,27 @@ function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolea
   const sources = fact.sources
   if (!sources?.length) return false
   let statement: string | undefined
-  const checked = sources.length > 1 ? new Set<string>() : undefined
-  // An event ID or an ellipsis without any quoted text adds no evidence.
-  // With no quotes, leave the statement to the ordinary word-overlap check.
-  let hasQuote = false
-  const allPartial = sources.every(({ quote: raw }) => {
-    const text = raw?.trim()
-    if (!text || (checked !== undefined && quoteParts(text).length === 0)) return true
-    hasQuote = true
-    const quote = spaced(text)
-    // every() only reaches another copy if the earlier one was already found partial.
-    if (checked?.has(quote)) return true
-    checked?.add(quote)
+  const copies = new Set<string>()
+  let hasStop = false
+  for (const { quote: raw } of sources) {
+    if (!raw) continue
+    // An ellipsis at either edge leaves one excerpt. Keep spaces between numbers.
+    const [quote, more] = raw.split(OMISSION).map((part) => spaced(part).trim()).filter(Boolean)
+    if (!quote) continue
+    if (more) return false
     const bare = quote.replace(FINAL_STOP, "")
     if (!/^[0-9]|[0-9]$/u.test(bare)) return false
-    const lower = quote.toLowerCase()
-    statement ??= spaced(fact.statement.trim()).toLowerCase().replace(FINAL_STOP, "")
-    if (statement !== lower && statement !== bare.toLowerCase()) return false
-    return source.partialNumber(quote, lower)
-  })
-  return hasQuote && allPartial
+    statement ??= spaced(fact.statement).trim().toLowerCase().replace(FINAL_STOP, "")
+    if (statement !== bare.toLowerCase()) return false
+    if (quote !== bare) hasStop = true
+    copies.add(quote)
+  }
+  for (const quote of copies) {
+    // A shorter copy of the same sentence cannot undo the boundary supplied by its full stop.
+    if (hasStop && !FINAL_STOP.test(quote)) continue
+    if (!source.partialNumber(quote, quote.toLowerCase())) return false
+  }
+  return copies.size > 0
 }
 
 function judge(source: SourceIndex, fact: MemoryFactInput, translated = false): FactGrounding {
