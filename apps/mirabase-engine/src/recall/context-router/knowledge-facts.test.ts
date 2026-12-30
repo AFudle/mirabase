@@ -278,11 +278,14 @@ describe("knowledgeHits with a fact that rests on several quotes", () => {
 
 describe("knowledgeHits across joined paragraphs", () => {
   const memory = { id: "distill:ent_1:date", kind: "decision", text: "The release moved from March 5 to March 3." }
-  const run = (content: string, quotes: readonly string[]) => {
+  const run = (content: string, quotes: readonly string[], count = 1) => {
     const spans = chunkSpans(content)
-    expect(spans).toHaveLength(1)
+    expect(spans).toHaveLength(count)
+    const span = spans[0]!
+    expect(span.start).toBe(0)
     const chunk = hit(content, {
-      text: spans[0]!.text, projection: { kind: "fact", fact_id: memory.id, statement: memory.text },
+      locator: { ...hit(content).locator!, charEnd: Buffer.byteLength(content.slice(0, span.end)) },
+      text: span.text, projection: { kind: "fact", fact_id: memory.id, statement: memory.text },
     })
     return knowledgeHits({
       task: "How did the release date change?", hits: [chunk], factMemories: new Map([[chunk.chunk_id, memory]]),
@@ -304,6 +307,33 @@ describe("knowledgeHits across joined paragraphs", () => {
         expect(contextPassages(result.hits)[0]?.text).toContain("Ship March 3.")
       }
     }
+  })
+
+  test("keeps a correction when the overlap joins it to the next paragraph", () => {
+    const old = "Ship March 5.", correction = "Correction.\nShip March 3."
+    const quote = correction + "\n\nConfirmed."
+    for (const archive of ["", "# Archive\n" + quote + "\n"]) {
+      const before = "Background. ".repeat(38) + "\n" + archive + "# Approved\n" + old + "\n" + correction
+      const content = before + "\n\n\nConfirmed.\n" + "Follow-up. ".repeat(11) + "End."
+      const [first, next] = chunkSpans(content)
+      expect(first?.end).toBe(before.length)
+      expect(next?.text).toContain(quote)
+      for (const quotes of [[old, quote], [quote, old]]) {
+        const result = run(content, quotes, 2)
+        expect(result.marks.size).toBe(0)
+        expect(contextPassages(result.hits)[0]?.text).toBe(before)
+      }
+      expect(run(content, [old, correction + "\n\nDifferent."], 2).marks.size).toBe(1)
+      expect(run(content, [old, "Confirmed.\nFollow-up."], 2).marks.size).toBe(1)
+    }
+  })
+
+  test("keeps a correction when chunking turns a lone carriage return into a newline", () => {
+    const old = "Ship March 5.", quote = "Correction.\nShip March 3."
+    const content = old + "\nCorrection.\rShip March 3.\nUnrelated."
+    expect(chunkSpans(content)[0]?.text).toContain(quote)
+    expect(run(content, [old, quote]).marks.size).toBe(0)
+    expect(run(content, [old, quote.replace("\n", "\r")]).marks.size).toBe(1)
   })
 
   test("keeps both copies if only one paragraph break matches the quote in the file", () => {
