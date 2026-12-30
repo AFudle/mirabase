@@ -392,3 +392,50 @@ test.each([
   expect((await send(o, "GET", pathA)).status).toBe(404)
   expect(await memoryTexts(o)).not.toContain(a.text)
 })
+
+test.each(["reverted", "renamed"] as const)("undo before cleanup checks the original document after an edit (%s)", async (edit) => {
+  const o = await open()
+  const file = "/notes/pay.md"
+  const quote = "Since 2019 my salary has been 150k"
+  const heading = "Café\n\n# Current\n"
+  const original = heading + quote + ".\n"
+  const entryId = await putFile(o, file, original)
+  type Memory = { id: string; valid_from?: string; valid_to?: string }
+  const { data } = await ok<{ data: Memory[] }>(await send(o, "GET", `/v2/memories?space_id=${TREE_SPACE}`))
+  expect(data).toHaveLength(1)
+  const path = `/v2/memories/${encodeURIComponent(data[0]?.id ?? "")}`
+  const before = await ok<Memory>(await send(o, "PATCH", path, { valid_to: "2020-01-01T00:00:00.123Z" }))
+  expect(before.valid_to).toBeDefined()
+  const source = async () => (await o.fixture.admin.query<{
+    version_id: string; current_version_id: string; written_version_id: string; byte_start: number; byte_end: number; state: string
+  }>(
+    `SELECT p.version_id, e.current_version_id, p.written_version_id, p.byte_start, p.byte_end, p.state
+       FROM memory_provenance p JOIN entries e ON e.tenant = p.tenant AND e.id = p.entry_id
+      WHERE p.entry_id = $1 AND p.memory_id = $2 AND p.memory_kind = 'fact' AND p.origin = 'source'`,
+    [entryId, before.id],
+  )).rows[0]
+  const first = await source()
+  const start = Buffer.byteLength(heading)
+  expect(first).toMatchObject({ state: "live", byte_start: start, byte_end: start + Buffer.byteLength(quote) })
+  await talk(o, "s-1", 5, "Please forget what I told you about my salary.")
+  const [request] = await forgetRequests(o)
+  // This changes the context while keeping both the quote and its byte offsets.
+  await putFile(o, file, original.replace("Current", "Archive"))
+  if (edit === "reverted") await putFile(o, file, original)
+  const edited = await source()
+  expect(edited?.version_id).toBe(first?.version_id)
+  expect(edited?.current_version_id).not.toBe(first?.version_id)
+
+  await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+  await ok(await send(o, "POST", `/v2/forget-requests/${encodeURIComponent(request?.id ?? "")}/undo`))
+  expect((await send(o, "GET", path)).status).toBe(404)
+  await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+  await processUntilIdle(o.fixture.engine)
+  if (edit === "renamed") {
+    expect((await send(o, "GET", path)).status).toBe(404)
+    return
+  }
+  const after = await ok<Memory>(await send(o, "GET", path))
+  expect(after).toMatchObject({ id: before.id, valid_from: before.valid_from, valid_to: before.valid_to })
+  expect(await source()).toEqual({ ...first, version_id: edited?.current_version_id, current_version_id: edited?.current_version_id })
+})
