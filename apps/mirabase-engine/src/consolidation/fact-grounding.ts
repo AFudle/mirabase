@@ -246,9 +246,14 @@ function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolea
   if (!sources?.length) return false
   let statement: string | undefined
   const checked = sources.length > 1 ? new Set<string>() : undefined
-  return sources.every(({ quote: raw }) => {
-    if (raw === undefined) return false
-    const quote = spaced(raw.trim())
+  // An event ID without a quote adds no evidence for the number. If no source quotes
+  // anything, leave the statement to the ordinary word-overlap check.
+  let hasQuote = false
+  const allPartial = sources.every(({ quote: raw }) => {
+    const text = raw?.trim()
+    if (!text) return true
+    hasQuote = true
+    const quote = spaced(text)
     // every() only reaches another copy if the earlier one was already found partial.
     if (checked?.has(quote)) return true
     checked?.add(quote)
@@ -259,6 +264,7 @@ function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolea
     if (statement !== lower && statement !== bare.toLowerCase()) return false
     return source.partialNumber(quote, lower)
   })
+  return hasQuote && allPartial
 }
 
 function judge(source: SourceIndex, fact: MemoryFactInput, translated = false): FactGrounding {

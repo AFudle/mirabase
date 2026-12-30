@@ -266,6 +266,22 @@ describe("a statement copied from its quotes", () => {
     }
   })
 
+  test("a source without a quote cannot corroborate a truncated date", () => {
+    const date = "The launch is on March 3"
+    const source = date + "0."
+    const cited = fact(date, date)
+    for (const empty of [{ rawEventId: "ent_1" }, { rawEventId: "ent_1", quote: " \n " }]) {
+      for (const sources of [[empty, ...cited.sources], [...cited.sources, empty]]) {
+        const input = { ...cited, sources }
+        expect(factGrounding(source, input)).toMatchObject({ grounded: false, quoted: false })
+        expect(factGrounding(source, input, true).grounded).toBe(false)
+        expect(factGrounding(source + "\n" + date + ".", input).grounded).toBe(true)
+      }
+      // With no quote to truncate, ordinary word overlap still applies.
+      expect(factGrounding(source, { ...fact(source), sources: [empty] }).grounded).toBe(true)
+    }
+  })
+
   test("a second quote can independently support the statement", () => {
     const quote = "The launch is on March 3"
     const other = "The new launch date is the third of March."
