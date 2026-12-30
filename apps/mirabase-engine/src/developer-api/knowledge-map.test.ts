@@ -9,6 +9,7 @@ import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
 import { recordRoundTrips, requestStatementsOf } from "../testing/round-trips.js"
 import { resolveDeveloperApiConfig } from "./config.js"
+import * as revisions from "../consolidation/attribute-revision.js"
 import * as carried from "../recall/carried-facts.js"
 import * as statements from "../cloud-api/resources/search-memories.js"
 import * as knowledge from "../cloud-api/knowledge-view.js"
@@ -64,6 +65,7 @@ const distiller: FactExtractor = {
     const event = promptEvent(prompt)
     const memoryFacts = SCRIPT.flatMap(([quote, fact]) => !event.text.includes(quote) ? [] : [{
       id: fact.id, kind: fact.kind, statement: fact.statement, ...(fact.validFrom === undefined ? {} : { validFrom: fact.validFrom }),
+      ...(fact.id === "launch" && prompt.includes("Custom types: ") ? { customType: "launch", attributes: { date: quote.slice("The launch is on ".length) } } : {}),
       polarity: "positive", modality: "stated", explicitness: "explicit",
       sources: (fact.secondQuote === undefined ? [quote] : [quote, fact.secondQuote]).map((text) => ({ rawEventId: event.id, quote: text })),
     }])
@@ -553,6 +555,41 @@ describe("agents", () => {
     const fresh = factByText(await search("April 8"), next)
     expect(fresh.memory_id).toBe(old.memory_id)
     expect(fresh.quote).toBe(next)
+  })
+
+  test("a reused fact id cannot mix one release date with another version's attributes", async () => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    await ok(await send(at, "PATCH", SPACE, {
+      extraction: { types: [{ name: "launch", description: "Scheduled release", attributes: [{ name: "date", type: "string" }] }] },
+    }))
+    const plan = (date: string) => write(at, "/plan.md", `The launch has been scheduled.\nThe launch is on ${date}`)
+    type Fact = { id: string; text: string; attributes: { date: string } }
+    const search = async (query: string) => (await ok<{ memories: Fact[] }>(await send(at, "POST", "/v2/retrieval/search", {
+      space_ids: [TREE_SPACE], query, output: "memories", include: ["memory"],
+    }))).memories[0]
+    await plan("March 3")
+    // Use the real reader without holding the HTTP request open for a second extraction.
+    const choose = vi.spyOn(statements, "searchMemoriesOf")
+    const successors = revisions.attributeSuccessorsOf
+    const lookup = vi.spyOn(revisions, "attributeSuccessorsOf")
+    try {
+      const old = await search("March 3")
+      const reader = choose.mock.calls[0]?.[0]
+      if (!old || !reader) throw new Error("expected a projected memory")
+      expect(old).toMatchObject({ text: "The launch is on March 3", custom_type: "launch", attributes: { date: "March 3" } })
+      // Complete a rewrite after selecting the confirmed statement but before returning its fields.
+      lookup.mockImplementationOnce(async (...args) => {
+        const edges = await successors(...args)
+        await plan("April 8")
+        return edges
+      })
+      const hit = (await reader.read([old.id])).get(old.id)
+      expect(await search("April 8")).toMatchObject({ id: old.id, text: "The launch is on April 8", attributes: { date: "April 8" } })
+      expect(hit).toMatchObject({ text: old.text, custom_type: "launch", attributes: old.attributes })
+    } finally {
+      lookup.mockRestore()
+      choose.mockRestore()
+    }
   })
 
   test("a completed edit cannot attach a rewritten fact to an earlier search hit", async () => {

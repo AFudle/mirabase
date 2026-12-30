@@ -181,6 +181,8 @@ type OutputRow = Omit<MemoryRow, "created_at" | "updated_at"> & {
   /** Computed for current retrieval only. A readable revision can still end the previous value. */
   readonly supported?: boolean
   readonly source_version_id?: string | null
+  readonly custom_type?: string | null
+  readonly custom_attributes?: unknown
   /** Only in the list of forgotten memories. */
   readonly forgotten_text?: string | null
   /** Only in the list of forgotten memories: the `reason` of its own `forgotten` row (`forgottenByOf`). */
@@ -401,7 +403,8 @@ function factBranch(params: unknown[], auth: AuthContext, input: FactBranchInput
       "e.memory_exclude = FALSE",
     ]),
   ]
-  const support = input.retrieval === undefined ? "" : `, ${fileSupportSql(input.retrieval)} AS supported, e.current_version_id AS source_version_id`
+  const support = input.retrieval === undefined ? "" : `, ${fileSupportSql(input.retrieval)} AS supported,
+      e.current_version_id AS source_version_id, f.custom_type, f.custom_attributes`
   const groupColumns = input.grouping === true ? `, ${entryCellSql("e")} AS cell, ${statementKeySql(statement)} AS statement_key` : ""
   // Before its closing a rejected fact was a candidate, a corrected candidate a candidate, a corrected fact confirmed.
   // Without a moment the statement is byte-identical to what it was before `as_of` existed, so the fragments carry
@@ -583,8 +586,9 @@ export async function readConfirmedFactMemories(
     return row.entry_id !== null && row.source_version_id != null && check.searchVersions.get(row.entry_id) === row.source_version_id
   })
   const revised = await revisionsOf(db, auth, rows.map((row) => row.id), asOf, current)
-  // The type is the fact's as stored now, also on a read `asOf` an earlier time: it is not versioned.
-  const typed = await readCustomFields(db, auth.tenant_id, rows.map((row) => row.id))
+  // Current retrieval reads the fields with the confirmed text. An id-only lookup after the revision
+  // query could already see a replacement's attributes. Historical reads keep their unversioned fields.
+  const typed = current === undefined ? await readCustomFields(db, auth.tenant_id, rows.map((row) => row.id)) : undefined
   return new Map(rows.map((row) => {
     const revision = revised.get(row.id)
     const validTo = row.valid_to ?? revision?.since
@@ -594,7 +598,7 @@ export async function readConfirmedFactMemories(
       ...(validTo === undefined ? {} : { valid_to: validTo }),
       // Retain the end date even when we can no longer quote the successor.
       ...(revision === undefined || revision.current.supported === false ? {} : { replaced_by: { id: revision.current.id, text: revision.current.text } }),
-      ...customFieldsView(typed.get(row.id)),
+      ...customFieldsView(typed === undefined ? storedCustomFields(row.custom_type, row.custom_attributes) : typed.get(row.id)),
     }]
   }))
 }
@@ -686,7 +690,7 @@ async function visibleFactRows(
   const params: unknown[] = []
   const at = memoryAsOf(params, asOf)
   const branch = factBranch(params, auth, { memoryIds: ids, at, retrieval })
-  const columns = retrieval === undefined ? OUTPUT_COLUMNS : `${OUTPUT_COLUMNS}, supported, source_version_id`
+  const columns = retrieval === undefined ? OUTPUT_COLUMNS : `${OUTPUT_COLUMNS}, supported, source_version_id, custom_type, custom_attributes`
   const ctes = asOfCtes(params, auth, at, { factIds: ids })
   return (await db.query<OutputRow>(
     `${ctes.length === 0 ? "" : `WITH ${ctes.join(",\n")} `}SELECT ${columns} FROM (${branch}) AS memory WHERE text IS NOT NULL AND ${status}`, params,
@@ -1315,8 +1319,7 @@ type StoredCustomFields = NonNullable<ReturnType<typeof storedCustomFields>>
  * reads two columns of those rows and judges nothing. One statement, and none when no id is a distilled fact.
  *
  * The statement is sent whether or not any Space of the tenant defines a type: the fact rows that would tell are the
- * ones it reads. So a deployment that never used the feature sends one more statement per memory read that returns a
- * distilled fact; the statement-parity pins drop it by its mark (`developer-api/extraction-statement-test-support.ts`).
+ * ones it reads. Current retrieval already has the fields from the same query that read the confirmed text.
  */
 async function readCustomFields(db: Engine["db"], tenant: string, ids: readonly string[]): Promise<ReadonlyMap<string, StoredCustomFields>> {
   const factIds = [...new Set(ids.filter((id) => id.startsWith(DISTILLED_FACT_ID_PREFIX)))]

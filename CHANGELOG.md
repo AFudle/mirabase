@@ -81,6 +81,7 @@ Template for each release. Keep the headings in this order and leave out the emp
   deleted, an edit is pending or a new version was published during the search.
   They also drop a buffered passage if the file changes again or is deleted before the final check.
   Search no longer pairs a revised memory with an older passage or timestamp (#725).
+  Current retrieval also keeps a statement and its custom attributes from the same read.
   Review and historical reads remain available (#691, #712, #714).
 - `@mirabase/migrate`: `agents` no longer takes a version, an address or an amount at the start of a line for a numbered
   step. `3.12 is the oldest Python we support.` was saved as `12 is the oldest Python we support.` The next run imports
