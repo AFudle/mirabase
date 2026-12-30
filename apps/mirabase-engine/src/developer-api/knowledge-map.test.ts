@@ -902,6 +902,42 @@ describe("agents", () => {
     expect((await search()).sources).toEqual(remaining)
   })
 
+  test.each([false, true])("semantic facts recount identical files at the quote read (initial copies: %s)", async (copies) => {
+    const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
+    const date = "Releases ship on 2026-10-03"
+    const plan = `# Plan\n\n${date}.\n`
+    const calendar = `# Calendar\n\n${date}.\n`
+    await write(at, "/plan.md", plan)
+    await write(at, "/calendar.md", copies ? plan : calendar)
+    const search = async () => factByText((await called(at, "mira.knowledge.search", {
+      space_id: TREE_SPACE, type: "fact", query: "release ship date",
+    }))["data"] as FactItem[], date)
+    const before = await search()
+    expect(before.sources).toEqual({ files: 2, independent: copies ? 1 : 2 })
+    const { evidence } = await ok<{ evidence: { path: string; evidence_id: string }[] }>(
+      await send(at, "GET", `/v2/knowledge/items/${encodeURIComponent(before.id)}?view=evidence`),
+    )
+    const other = evidence.find((row) => row.evidence_id !== before.evidence_ref)
+    if (!other) throw new Error("expected a second source")
+    const read = knowledge.withFactDetails
+    const details = vi.spyOn(knowledge, "withFactDetails").mockImplementationOnce(async (...args) => {
+      // The quote and both entry IDs survive, but the other file gains or loses its own wording.
+      const original = other.path === "/plan.md" ? calendar : plan
+      await write(at, other.path, copies ? calendar : original)
+      return read(...args)
+    })
+    try {
+      const during = await search()
+      expect(details).toHaveBeenCalledOnce()
+      expect(during.evidence_ref).toBe(before.evidence_ref)
+      const expected = { files: 2, independent: copies ? 2 : 1 }
+      expect((await search()).sources).toEqual(expected)
+      expect(during.sources).toEqual(expected)
+    } finally {
+      details.mockRestore()
+    }
+  })
+
   test("semantic results count and cite only files that still support the date", async () => {
     const at = await open({ ...ON, MIRABASE_MEMORY_EVIDENCE: "on" })
     const date = "Releases ship on 2026-10-03"

@@ -77,6 +77,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   support for the old statement. Context packs also recheck counts when a supporting file changes
   during packing (#703). Semantic searches count only confirmed facts and drop a hit
   if extraction reuses its memory ID for a different statement before the result is ready.
+  If the same sentence survives an edit that makes two files identical, semantic search
+  counts them as one independent source. It also notices when the files become distinct.
   Mixed searches no longer substitute the old indexed passage for a missing fact when the file was
   deleted, an edit is pending or a new version was published during the search.
   They also drop a buffered passage if the file changes again or is deleted before the final check.

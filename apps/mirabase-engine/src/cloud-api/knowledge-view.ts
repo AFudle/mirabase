@@ -122,6 +122,11 @@ export type ExtractionState = "extracted" | "pending" | "failed" | "skipped" | "
  */
 async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entryIds?: readonly string[]): Promise<readonly DocRow[]> {
   const params: unknown[] = []
+  const sql = docsSql(params, auth, spaceId, entryIds)
+  return boundedQuery<DocRow>(engine, auth, sql, params)
+}
+
+function docsSql(params: unknown[], auth: AuthContext, spaceId: string, entryIds?: readonly string[]): string {
   const scope = entryVisibility(params, auth)
   const clauses = [
     ...scope.where, "e.deleted = FALSE", `e.collection_id = $${params.push(spaceId)}`,
@@ -134,8 +139,7 @@ async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entr
   // the planner cannot fold those into the join order, so each is one index probe per document whatever it estimates.
   // (As plain joins, the ledger was joined by a sequential scan per document when the row estimate collapsed to 1:
   // 10 s on a 10,000-document Space.)
-  const rows = await boundedQuery<DocRow>(engine, auth,
-    `/* knowledge-docs */ SELECT e.id, e.source_type, e.superseded_by, e.memory_exclude, e.current_version_id,
+  return `/* knowledge-docs */ SELECT e.id, e.source_type, e.superseded_by, e.memory_exclude, e.current_version_id,
             v.status AS latest_status, ${utcTimestampText("v.created_at")} AS latest_at,
             ${captureMediaTypeSql("cap")} AS mime, cur.original_sha256 AS sha, ${utcTimestampText("cur.created_at")} AS written_at,
             doc.sheet_count, node.top_name, node.root_key IS NOT NULL AS is_file, first.copy_of,
@@ -167,10 +171,7 @@ async function readDocs(engine: Engine, auth: AuthContext, spaceId: string, entr
        ) AS distill ON TRUE
       WHERE ${clauses.join(" AND ")}
       ORDER BY e.id
-      LIMIT ${String(KNOWLEDGE_COUNT_CAP + 1)}`,
-    params,
-  )
-  return rows
+      LIMIT ${String(KNOWLEDGE_COUNT_CAP + 1)}`
 }
 
 /** Whether a document of this source type is distilled here, the rule of `reportsMemoryState`. */
@@ -307,6 +308,7 @@ function documentSourceSql(params: unknown[], auth: AuthContext, entryId: string
 
 type FactDetailRow = VisibleFactRow & {
   readonly supporting_entries?: readonly string[]
+  readonly folded?: ReadonlyMap<string, string>
   readonly occurred_at: string | null
   readonly written_at: string | null
   readonly fact_sources: readonly { readonly rawEventId?: string; readonly quote?: string }[] | null
@@ -319,7 +321,7 @@ async function readFactDetails(engine: Engine, auth: AuthContext, spaceId: strin
   if (groups.length === 0) return new Map()
   const params: unknown[] = []
   const ids = groups.map((group) => group.id)
-  const recount = currentSupport && groups.some((group) => group.files > 1)
+  const recount = currentSupport && groups.some((group) => group.entry_ids.length > 1)
   const memoryIds = recount ? groups.flatMap((group) => group.member_ids) : ids
   const visible = visibleFactRowsSql(params, auth, { spaceId, memoryIds, currentSupport })
   // A second file can lose support after grouping even if the quoted file is unchanged.
@@ -346,8 +348,21 @@ async function readFactDetails(engine: Engine, auth: AuthContext, spaceId: strin
             AND p.state IN ('live', 'stale')
           ORDER BY p.state = 'live' DESC, p.byte_start IS NULL, p.created_at LIMIT 1
        ) AS ev ON TRUE`
-  const rows = recount ? await boundedQuery<FactDetailRow>(engine, auth, sql, params)
-    : (await scopeEngine(engine, auth).db.query<FactDetailRow>(sql, params)).rows
+  if (recount) {
+    // Keep the whole visible copy graph, including intermediaries outside the matched groups. Read it once
+    // alongside the quotes: an edit can change which files are identical without changing any fact or entry ID.
+    const docs = docsSql(params, auth, spaceId)
+    const [batch] = await boundedQuery<{ facts: FactDetailRow[]; sources: FoldingSource[] }>(engine, auth,
+      `SELECT ARRAY(SELECT row_to_json(detail) FROM (${sql}) AS detail) AS facts,
+              ARRAY(SELECT json_build_object('id', id, 'sha', sha, 'copyOf', copy_of, 'supersededBy', superseded_by)
+                      FROM (${docs}) AS docs LIMIT ${String(KNOWLEDGE_COUNT_CAP)}) AS sources`,
+      params,
+    )
+    if (!batch) return new Map()
+    const folded = foldIndependentSources(batch.sources)
+    return new Map(batch.facts.map((row) => [row.id, { ...row, folded }]))
+  }
+  const rows = (await scopeEngine(engine, auth).db.query<FactDetailRow>(sql, params)).rows
   return new Map(rows.map((row) => [row.id, row]))
 }
 
@@ -704,19 +719,22 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
 }> {
   switch (query.type) {
     case "fact": {
-      const [docRows, groups] = await Promise.all([readDocs(engine, auth, spaceId), readFactGroups(engine, auth, spaceId, query)])
-      const folded = foldingOf(docsOf(docRows, distillAvailability(engine)))
+      // Semantic search uses retrieval order. Defer its copy count to the detail read instead of scanning twice.
+      const [docRows, groups] = await Promise.all([
+        query.currentSupport ? undefined : readDocs(engine, auth, spaceId), readFactGroups(engine, auth, spaceId, query),
+      ])
       const inTopic = query.topic === undefined ? undefined
         : new Set(knowledgeTopicsEnabled(engine.env)
           ? await bounded(engine, auth, (tx) => readTopicFactIds(tx, { tenantId: auth.tenant_id, spaceId, topicId: query.topic as string }))
           : [])
-      const facts = groups.slice(0, KNOWLEDGE_COUNT_CAP)
+      const page = groups.slice(0, KNOWLEDGE_COUNT_CAP)
         .filter((group) => inTopic === undefined || group.member_ids.some((id) => inTopic.has(id)))
         .filter((group) => (query.figures !== true || hasFigure(group.text)) && (query.kind === undefined || group.kind === query.kind))
-        .map((group): FactGroup => ({
-          ...group, files: group.entry_ids.length, independent: independentCount(group.entry_ids, folded),
-          ...(query.currentSupport ? { folded } : {}),
-        }))
+      if (docRows === undefined) return { items: page, capped: groups.length > KNOWLEDGE_COUNT_CAP }
+      const folded = foldingOf(docsOf(docRows, distillAvailability(engine)))
+      const facts = page.map((group) => ({
+        ...group, files: group.entry_ids.length, independent: independentCount(group.entry_ids, folded),
+      }))
       const sorted = query.sort === "recent"
         ? facts.toSorted((a, b) => b.latest.localeCompare(a.latest) || a.id.localeCompare(b.id))
         : facts.toSorted((a, b) => b.independent - a.independent || b.files - a.files || a.statement_key.localeCompare(b.statement_key))
@@ -742,12 +760,8 @@ export async function listKnowledgeItems(engine: Engine, auth: AuthContext, spac
 /** Source files listed per fact item of a topic's fact list. */
 export const TOPIC_FACT_FILES = 5
 
-export type FactGroup = FactGroupRow & {
-  readonly files: number
-  readonly independent: number
-  /** Shared across semantic groups so a smaller set of supporting files can still fold copies. */
-  readonly folded?: ReadonlyMap<string, string>
-}
+/** Only semantic search defers the counts until the quote read. */
+export type FactGroup = FactGroupRow | (FactGroupRow & KnowledgeFactItem["sources"])
 
 function links(entryId: string): KnowledgeAttentionItem["links"] {
   const encoded = encodeURIComponent(entryId)
@@ -798,13 +812,13 @@ function withAttentionPaths(item: KnowledgeAttentionItem, paths: ReadonlyMap<str
 }
 
 function sourcesOf(group: FactGroup, detail: FactDetailRow): KnowledgeFactItem["sources"] {
-  if (group.folded === undefined || detail.supporting_entries === undefined) {
-    return { files: group.files, independent: group.independent }
-  }
+  if ("files" in group) return { files: group.files, independent: group.independent }
+  // Single-file batches need neither a recount nor the Space-wide copy graph.
+  if (detail.folded === undefined || detail.supporting_entries === undefined) return { files: 1, independent: 1 }
   // Restrict the count to the original sources even if another statement was rewritten to match.
   const supported = new Set(detail.supporting_entries)
   const entries = group.entry_ids.filter((id) => supported.has(id))
-  return { files: entries.length, independent: independentCount(entries, group.folded) }
+  return { files: entries.length, independent: independentCount(entries, detail.folded) }
 }
 
 /** The fact items of a page, re-read through the fact predicate. A representative gone since the grouping is dropped. */
