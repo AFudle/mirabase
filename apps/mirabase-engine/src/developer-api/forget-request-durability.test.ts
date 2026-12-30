@@ -51,13 +51,16 @@ const DIRECTIVES: readonly { readonly when: string; readonly keywords: string; r
 ]
 
 /** Facts for the scripted sentences; a directive's time is the stamp of the message that asks (as the prompt says). */
-const distiller: FactExtractor = {
+const distiller = (secondQuote?: string): FactExtractor => ({
   configured: true,
   extractFacts: (prompt: string): Promise<ExtractionResult> => {
     const event = promptEvent(prompt)
     const facts: unknown[] = []
     for (const rule of RULES) {
-      if (event.text.includes(rule.when)) facts.push({ status: "active", ...rule.fact, sources: [{ rawEventId: event.id, quote: rule.quote }] })
+      if (!event.text.includes(rule.when)) continue
+      const sources = [{ rawEventId: event.id, quote: rule.quote }]
+      if (secondQuote !== undefined) sources.push({ rawEventId: event.id, quote: secondQuote })
+      facts.push({ status: "active", ...rule.fact, sources })
     }
     for (const line of event.text.split("\n")) {
       const stamp = STAMP.exec(line)
@@ -75,7 +78,7 @@ const distiller: FactExtractor = {
     }
     return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts: facts, episodeRelations: [] }) })
   },
-}
+})
 
 type Opened = { readonly fixture: ApiKeyFixture; readonly app: ApiKeyFixture["app"]; readonly admin: SeededApiKey }
 let opened: Opened | undefined
@@ -88,10 +91,10 @@ afterEach(async () => {
   d4 = undefined
 })
 
-async function open(env: Readonly<Record<string, string>> = ENV): Promise<Opened> {
+async function open(env: Readonly<Record<string, string>> = ENV, secondQuote?: string): Promise<Opened> {
   const fixture = await createApiKeyFixture({
     engineEnv: env, searchIndex: new FakeSearchIndex(), entryCentroidIndex: new FakeEntryCentroidIndex(),
-    parsers: textParsers(), classifier: scriptedClassifier(), engineOverrides: { distiller },
+    parsers: textParsers(), classifier: scriptedClassifier(), engineOverrides: { distiller: distiller(secondQuote) },
   })
   await fixture.admin.query("UPDATE principals SET roles = ARRAY['tenant_admin'] WHERE id = 'principal-alice'")
   opened = { fixture, app: fixture.appWithEnv(env), admin: await fixture.seedKey({ principalId: "principal-alice" }) }
@@ -393,8 +396,10 @@ test.each([
   expect(await memoryTexts(o)).not.toContain(a.text)
 })
 
-test.each(["reverted", "renamed"] as const)("undo before cleanup checks the original document after an edit (%s)", async (edit) => {
-  const o = await open()
+test.each(["reverted", "renamed", "two quotes", "unlocated quote"] as const)("undo before cleanup checks the original document after an edit (%s)", async (edit) => {
+  // A shortened quote can ground a statement without having a literal byte range.
+  const second = edit === "two quotes" ? "my salary has been 150k" : edit === "unlocated quote" ? "Since 2019…150k" : undefined
+  const o = await open(ENV, second)
   const file = "/notes/pay.md"
   const quote = "Since 2019 my salary has been 150k"
   const heading = "Café\n\n# Current\n"
@@ -411,9 +416,17 @@ test.each(["reverted", "renamed"] as const)("undo before cleanup checks the orig
   }>(
     `SELECT p.version_id, e.current_version_id, p.written_version_id, p.byte_start, p.byte_end, p.state
        FROM memory_provenance p JOIN entries e ON e.tenant = p.tenant AND e.id = p.entry_id
-      WHERE p.entry_id = $1 AND p.memory_id = $2 AND p.memory_kind = 'fact' AND p.origin = 'source'`,
+      WHERE p.entry_id = $1 AND p.memory_id = $2 AND p.memory_kind = 'fact' AND p.origin = 'source' ORDER BY p.byte_start`,
     [entryId, before.id],
   )).rows[0]
+  const citations = async () => (await o.fixture.admin.query<{ state: string; located: boolean }>(
+    `SELECT state, byte_start IS NOT NULL AS located FROM memory_provenance
+      WHERE entry_id = $1 AND memory_id = $2 AND memory_kind = 'fact' AND origin = 'source' ORDER BY byte_start`,
+    [entryId, before.id],
+  )).rows
+  if (second !== undefined) expect(await citations()).toEqual([
+    { state: "live", located: true }, { state: "live", located: edit === "two quotes" },
+  ])
   const first = await source()
   const start = Buffer.byteLength(heading)
   expect(first).toMatchObject({ state: "live", byte_start: start, byte_end: start + Buffer.byteLength(quote) })
@@ -421,7 +434,7 @@ test.each(["reverted", "renamed"] as const)("undo before cleanup checks the orig
   const [request] = await forgetRequests(o)
   // This changes the context while keeping both the quote and its byte offsets.
   await putFile(o, file, original.replace("Current", "Archive"))
-  if (edit === "reverted") await putFile(o, file, original)
+  if (edit !== "renamed") await putFile(o, file, original)
   const edited = await source()
   expect(edited?.version_id).toBe(first?.version_id)
   expect(edited?.current_version_id).not.toBe(first?.version_id)
@@ -431,6 +444,18 @@ test.each(["reverted", "renamed"] as const)("undo before cleanup checks the orig
   expect((await send(o, "GET", path)).status).toBe(404)
   await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
   await processUntilIdle(o.fixture.engine)
+  if (edit === "unlocated quote") {
+    const held = [{ state: "trashed", located: true }, { state: "trashed", located: false }]
+    expect(await citations()).toEqual(held)
+    expect((await send(o, "GET", path)).status).toBe(404)
+    // A partial restore used to clear the other quote's suspension. A second restore then made it live.
+    await ok(await send(o, "DELETE", `/v2/entries/${entryId}`))
+    await ok(await send(o, "POST", `/v2/entries/${entryId}/restore`))
+    await processUntilIdle(o.fixture.engine)
+    expect(await citations()).toEqual(held)
+    expect((await send(o, "GET", path)).status).toBe(404)
+    return
+  }
   if (edit === "renamed") {
     expect((await send(o, "GET", path)).status).toBe(404)
     return
@@ -438,4 +463,5 @@ test.each(["reverted", "renamed"] as const)("undo before cleanup checks the orig
   const after = await ok<Memory>(await send(o, "GET", path))
   expect(after).toMatchObject({ id: before.id, valid_from: before.valid_from, valid_to: before.valid_to })
   expect(await source()).toEqual({ ...first, version_id: edited?.current_version_id, current_version_id: edited?.current_version_id })
+  if (edit === "two quotes") expect(await citations()).toEqual([{ state: "live", located: true }, { state: "live", located: true }])
 })
