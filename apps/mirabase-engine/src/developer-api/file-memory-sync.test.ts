@@ -409,21 +409,24 @@ describe("file → memory sync matrix", () => {
   }, 120_000)
 
   // The extractor always returns the short date, even when the source says March 30.
-  function copiedLaunch(date: string, venue: string, repeatEvent = false): FactExtractor {
+  function copiedLaunch(date: string, venue: string, repeatEvent: boolean | string = false): FactExtractor {
     return {
       configured: true,
       extractFacts: (prompt) => {
         const event = promptEvent(prompt)
         const memoryFacts = [date, venue].map((quote, index) => ({
           id: `f${String(index)}`, kind: "decision", statement: quote,
-          sources: [{ rawEventId: event.id, quote }, ...(repeatEvent ? [{ rawEventId: event.id }] : [])],
+          sources: [
+            { rawEventId: event.id, quote },
+            ...(repeatEvent ? [{ rawEventId: event.id, quote: repeatEvent === true ? undefined : repeatEvent }] : []),
+          ],
         }))
         return Promise.resolve({ kind: "generated", json: JSON.stringify({ memoryFacts, episodeRelations: [] }) })
       },
     }
   }
 
-  test.each([false, true])("a distiller copying a partial date cannot confirm it on ingestion or after an edit (repeat event: %s)", async (repeat) => {
+  test.each([false, true, "…"])("a distiller copying a partial date cannot confirm it on ingestion or after an edit (repeat event: %s)", async (repeat) => {
     const date = "The launch is on March 3"
     const venue = "The venue is Oslo."
     const o = await open(ENV, copiedLaunch(date, venue, repeat))

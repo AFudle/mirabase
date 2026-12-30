@@ -59,7 +59,7 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Memory: publishing a file edit no longer counts part of a longer run of ASCII digits as evidence for the old value.
   Changing `March 3` to `March 30` marks the old quote stale unless it still appears elsewhere. The next extraction
   skips partial numbers inside its windows and can link the superseded date to its replacement (#735).
-  A repeated quote or an extra source without a quote cannot confirm a truncated number. This also applies
+  Repeating the quote or adding a source with only an event ID or ellipses cannot confirm a truncated number. This applies
   across line breaks. A complete date elsewhere still counts when only one of the two
   sentences wraps before its final period. Repeating the quote with different spacing cannot turn the dot
   in `.NET` or `.5` into evidence for a partial date, even when the source omits the final period (#738).

@@ -249,6 +249,25 @@ describe("a statement copied from its quotes", () => {
     }
   })
 
+  test("a decimal in a partial date cannot hide a complete line without a stop", () => {
+    const line = "3 March: release 2"
+    const partial = "13 March: release 2.5"
+    const input = fact(line + ".", line + ".")
+    expect(factGrounding(partial, input).grounded).toBe(false)
+    expect(factGrounding(partial + "\n" + line + "b", input).grounded).toBe(false)
+    for (const text of [partial + "\n" + line, line + "\n" + partial, line + "  \r\n" + partial]) {
+      expect(factGrounding(text, input).grounded).toBe(true)
+    }
+  })
+
+  test("a bare prefix of a longer sentence cannot override a partial date with a stop", () => {
+    const quote = "3 March is the launch."
+    const input = fact(quote, quote)
+    const source = "13 March is the launch.\n3 March is the launch rehearsal."
+    expect(factGrounding(source, input).grounded).toBe(false)
+    expect(factGrounding("İ\n" + source.toUpperCase() + "\n3 MARCH IS THE LAUNCH ", input).grounded).toBe(true)
+  })
+
   test("without a partial number, a period need not end a sentence", () => {
     const quote = "3 March is in the U.S."
     expect(factGrounding(quote + "A.", fact(quote, quote)).grounded).toBe(true)
@@ -266,27 +285,28 @@ describe("a statement copied from its quotes", () => {
     }
   })
 
-  test("a source without a quote cannot corroborate a truncated date", () => {
+  test.each([undefined, " \n ", "…", "...", "\u200b", " … \n...\u200b "])("a source without quote text cannot corroborate a truncated date (%j)", (quote) => {
     const date = "The launch is on March 3"
     const source = date + "0."
     const cited = fact(date, date)
-    for (const empty of [{ rawEventId: "ent_1" }, { rawEventId: "ent_1", quote: " \n " }]) {
-      for (const sources of [[empty, ...cited.sources], [...cited.sources, empty]]) {
-        const input = { ...cited, sources }
-        expect(factGrounding(source, input)).toMatchObject({ grounded: false, quoted: false })
-        expect(factGrounding(source, input, true).grounded).toBe(false)
-        expect(factGrounding(source + "\n" + date + ".", input).grounded).toBe(true)
-      }
-      // With no quote to truncate, ordinary word overlap still applies.
-      expect(factGrounding(source, { ...fact(source), sources: [empty] }).grounded).toBe(true)
+    const empty = quote === undefined ? { rawEventId: "ent_1" } : { rawEventId: "ent_1", quote }
+    for (const sources of [[empty, ...cited.sources], [...cited.sources, empty]]) {
+      const input = { ...cited, sources }
+      expect(factGrounding(source, input)).toMatchObject({ grounded: false, quoted: false })
+      expect(factGrounding(source, input, true).grounded).toBe(false)
+      expect(factGrounding(source + "\n" + date + ".", input).grounded).toBe(true)
     }
+    // With no quote to truncate, ordinary word overlap still applies.
+    expect(factGrounding(source, { ...fact(source), sources: [empty] }).grounded).toBe(true)
   })
 
   test("a second quote can independently support the statement", () => {
     const quote = "The launch is on March 3"
     const other = "The new launch date is the third of March."
-    const input = { ...fact(quote), sources: [{ quote }, { quote: other }] }
-    expect(factGrounding(quote + "0.\n" + other, input).grounded).toBe(true)
+    for (const excerpt of [other, "The new launch … third of March."]) {
+      const input = { ...fact(quote), sources: [{ quote }, { quote: excerpt }] }
+      expect(factGrounding(quote + "0.\n" + other, input).grounded).toBe(true)
+    }
   })
 
   test("a complete number with a different unit cannot override a partial match", () => {

@@ -153,19 +153,31 @@ function spaced(text: string): string {
   return text.replace(/\s+/gu, " ")
 }
 
+// Keep the same offsets as spaced(), retaining a line break in each whitespace
+// run that contains one. Only a partial match with a stop needs this view.
+function lineEnds(content: string, fold = false): (end: number) => boolean {
+  let lines: string | undefined
+  return (end) => {
+    lines ??= (fold ? content.toLowerCase() : content).trimEnd().replace(/\s+/gu, (run) => /[\r\n\u2028\u2029]/u.test(run) ? "\n" : " ")
+    return end === lines.length || lines[end] === "\n"
+  }
+}
+
 function sourceIndex(content: string): SourceIndex {
   const parts = tokens(content)
   // Build these views only for copied numeric quotes, once per batch.
   let wrapped: string | undefined
   let folded: string | undefined
+  const atEnd = lineEnds(content)
+  const foldedEnd = lineEnds(content, true)
   return {
     partialNumber(quote, lower) {
       wrapped ??= spaced(content)
       // A differently cased unit ("Mb") must not override a partial hit with the original unit ("13 MB").
-      const match = partialMatch(wrapped, quote)
+      const match = partialMatch(wrapped, quote, atEnd)
       if (match !== undefined) return match
       folded ??= wrapped.toLowerCase()
-      return partialMatch(folded, lower) ?? false
+      return partialMatch(folded, lower, foldedEnd) ?? false
     },
     text: normalized(content),
     squeezed: squeeze(content),
@@ -182,9 +194,13 @@ function quoteWeight(part: string): number {
   return weight
 }
 
+function quoteParts(quote: string): string[] {
+  return quote.split(/\.{3,}|…+/u).map(squeeze).filter((part) => part !== "")
+}
+
 /** Whether the quote stands in the source; a quote shortened with an ellipsis stands when every part does. */
 function quoteStands(source: SourceIndex, quote: string): boolean {
-  const parts = quote.split(/\.{3,}|…+/u).map(squeeze).filter((part) => part !== "")
+  const parts = quoteParts(quote)
   if (parts.length === 0 || parts.reduce((sum, part) => sum + quoteWeight(part), 0) < MIN_QUOTE_CHARS) return false
   return parts.every((part) => source.squeezed.includes(part))
 }
@@ -200,13 +216,16 @@ export type FactGrounding = {
 const FINAL_STOP = / ?[.。]$/u
 
 /** No match is different from finding the quote only inside another number. */
-function partialMatch(text: string, quote: string): boolean | undefined {
+function partialMatch(text: string, quote: string, atEnd: (end: number) => boolean): boolean | undefined {
   const bare = quote.replace(FINAL_STOP, "")
   if (bare !== quote) {
     // Prefer the full quote, with or without a line break before the stop.
     const stop = quote.slice(-1)
     const full = partialForms(text, [bare + stop, bare + " " + stop], true)
-    if (full !== undefined) return full
+    // Even a partial hit with a dot (e.g. "13 March: release 2.5") can coexist
+    // with a complete line without one ("3 March: release 2").
+    if (full === false) return false
+    if (full === true) return partialForms(text, [bare], false, atEnd) !== false
     // A space copied before the stop still gives a boundary. End of input also qualifies.
     const prefix = quote.slice(0, -1)
     if (prefix !== bare && !text.endsWith(bare)) {
@@ -218,7 +237,7 @@ function partialMatch(text: string, quote: string): boolean | undefined {
   return partialForms(text, [bare], false)
 }
 
-function partialForms(text: string, forms: readonly string[], stopped: boolean): boolean | undefined {
+function partialForms(text: string, forms: readonly string[], stopped: boolean, atEnd?: (end: number) => boolean): boolean | undefined {
   let partial = false
   for (const form of forms) {
     const endsInLetter = !stopped && /[a-z]$/iu.test(form)
@@ -230,7 +249,7 @@ function partialForms(text: string, forms: readonly string[], stopped: boolean):
       // A prefix of ASP.NET, 2.5 or launchpad cannot outweigh a partial date elsewhere.
       const end = whole + form.length
       const embeddedDot = /^ ?\.[\p{L}\p{N}]/u.test(text.slice(stopped ? end - 1 : end))
-      if (!embeddedDot && !(endsInLetter && /[a-z]/iu.test(text.charAt(end)))) return false
+      if (!embeddedDot && (atEnd === undefined || atEnd(end)) && !(endsInLetter && /[a-z]/iu.test(text.charAt(end)))) return false
       hit = text.indexOf(form, whole + 1)
     }
   }
@@ -246,12 +265,12 @@ function copiesPartialNumber(source: SourceIndex, fact: MemoryFactInput): boolea
   if (!sources?.length) return false
   let statement: string | undefined
   const checked = sources.length > 1 ? new Set<string>() : undefined
-  // An event ID without a quote adds no evidence for the number. If no source quotes
-  // anything, leave the statement to the ordinary word-overlap check.
+  // An event ID or an ellipsis without any quoted text adds no evidence.
+  // With no quotes, leave the statement to the ordinary word-overlap check.
   let hasQuote = false
   const allPartial = sources.every(({ quote: raw }) => {
     const text = raw?.trim()
-    if (!text) return true
+    if (!text || (checked !== undefined && quoteParts(text).length === 0)) return true
     hasQuote = true
     const quote = spaced(text)
     // every() only reaches another copy if the earlier one was already found partial.
