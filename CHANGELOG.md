@@ -74,7 +74,8 @@ Template for each release. Keep the headings in this order and leave out the emp
 - Search omits a file's confirmed statements while an edit waits to publish. Search, context and answer
   also omit a statement when any of its supporting quotes goes stale, even if another quote survives.
   Context packs and semantic knowledge searches stop counting the edited file as independent
-  support for the old statement. Semantic searches count only confirmed facts and drop a hit
+  support for the old statement. Context packs also recheck counts when a supporting file changes
+  during packing (#703). Semantic searches count only confirmed facts and drop a hit
   if extraction reuses its memory ID for a different statement before the result is ready.
   Mixed searches no longer substitute the old indexed passage for a missing fact when the file was
   deleted, an edit is pending or a new version was published during the search.

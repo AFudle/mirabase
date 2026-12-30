@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 
 import type { ExtractionResult, FactExtractor } from "../adapters/llm.js"
+import * as knowledge from "../cloud-api/knowledge-view.js"
 import { processOneJob, processUntilIdle } from "../ingest.js"
 import { promptEvent, scriptedClassifier, textParsers } from "../ingest/distill-test-support.js"
 import { FakeEntryCentroidIndex, FakeSearchIndex } from "../testing/fake-search-index.js"
@@ -99,6 +100,54 @@ const pack = (at: Opened, task: string, extra: Readonly<Record<string, unknown>>
 const knowledgeItems = (body: Pack): readonly Item[] => body.items.filter((item) => item.selected_by === "knowledge")
 
 describe("knowledge items in the context pack", () => {
+  test("a late edit to a second file cannot corroborate the date in a context pack", async () => {
+    const at = await open(ON)
+    const writer = { ...at, admin: await at.fixture.seedKey({ principalId: "principal-alice", capabilities: ["knowledge:read", "knowledge:write"] }) }
+    const date = "Releases ship on 2026-10-03"
+    const plan = await write(at, "/design/plan.md", `# Plan\n\n${date}.\n`)
+    const path = "/calendar.md"
+    await write(writer, path, `# Calendar\n\n${date}.\n`)
+    const read = async (token?: string) => {
+      const body = await pack(at, "When do releases ship according to /design/plan.md?", {}, token)
+      const item = knowledgeItems(body).find((hit) => hit.entry_id === plan)
+      expect(item?.memory?.text).toBe(date)
+      return { sources: item?.memory?.sources, rendered: body.rendered?.text }
+    }
+    const one = { files: 1, independent: 1 }
+    const two = { files: 2, independent: 2 }
+    expect((await read()).sources).toEqual(one)
+    const { rows } = await at.fixture.admin.query<{ id: string }>("SELECT id FROM facts WHERE review_state = 'pending' AND statement = $1", [date])
+    expect(rows).toHaveLength(1)
+    await ok(await send(at, "POST", `/v2/memories/${encodeURIComponent(rows[0]!.id)}/review`, { decision: "confirm" }))
+    await ok(await send(at, "PUT", `${SPACE}/members/principal-carol`, { role: "viewer", read_root: "/design" }))
+    const carol = await at.fixture.seedKey({ principalId: "principal-carol", capabilities: ["knowledge:read"] })
+    expect((await read(carol.token)).sources).toEqual(one)
+    expect((await read()).sources).toEqual(two)
+
+    // The plan stays current. Change only the calendar after counting its support, before the final evidence check.
+    const load = knowledge.readContextKnowledgeFacts
+    const counted = vi.spyOn(knowledge, "readContextKnowledgeFacts").mockImplementationOnce(async (...args) => {
+      const facts = await load(...args)
+      await ok(await at.app.request(`${SPACE}/files?path=${encodeURIComponent(path)}`, {
+        method: "PUT", headers: keyHeaders(at.admin.token, { "content-type": "text/markdown" }),
+        body: "# Calendar\n\nReleases ship on 2026-10-19.\n",
+      }))
+      return facts
+    })
+    try {
+      const during = await read()
+      expect(counted.mock.calls[0]?.[2]).toBeDefined()
+      expect(counted.mock.calls[1]?.[2]).toEqual(counted.mock.calls[0]?.[2])
+      expect.soft(during.sources).toEqual(one)
+      expect.soft(during.rendered).not.toContain("in 2 files")
+    } finally {
+      counted.mockRestore()
+    }
+    expect((await read()).sources).toEqual(one)
+    await processUntilIdle(at.fixture.engine)
+    expect((await read()).sources).toEqual(one)
+  })
+
   test("a file that drops a date stops counting as independent support before the next extraction", async () => {
     const at = await open(ON)
     const original = "Releases ship on 2026-10-03."
