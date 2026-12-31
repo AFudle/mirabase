@@ -58,6 +58,11 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Changed
 
+- Console: Agents and Reviews follow the Space chosen in the sidebar. Agents lists what reaches that Space, with its
+  access there, and says when it reaches other Spaces too; the counts, filters and folder map use the same rows, and a
+  new key or connection starts on that Space.
+  **All Spaces** on either page (`scope=all` in the address) shows the whole account, including keys without a Space.
+  Links such as `/agents?space=<id>` keep working. Two browser tabs can stay on different Spaces.
 - MCP: `mira.memory.list` leaves out `group_id` and `sources` of a distilled memory that is alone in its group, where both
   only repeated its `id` and `entry_id`. A memory that shares its group keeps them, and `GET /v2/memories` is unchanged.
 - Console: new API keys are read-only and limited to the current Space unless you choose otherwise. This applies to **New API key**, **Connect agent** (including keys for your own code) and a member's first key. Before, New API key started with read and write access, and a member's key reached every Space the member could see. The **Read** choice now grants `knowledge:read` only; cited answers (`knowledge:answer`) come with **Read and write** or a custom choice. Existing keys are unchanged.
@@ -78,6 +83,20 @@ Template for each release. Keep the headings in this order and leave out the emp
 
 ### Fixed
 
+- Console: the counts beside Agents, Reviews, Files and Memory in the sidebar, and what Home asks for, are of the
+  current Space. A Space with few failed files or memories to review no longer shows a partial count because other
+  Spaces fill the first page of the account's list.
+- Console: Agents no longer says that a key without a Space limit reaches every Space when its holder is a member of none
+  of the listed ones. An administrator's key was always described so, but the engine lets it into a Space only as the
+  owner or a member.
+- Console: the links from Home to keys that expire, and a key prefix pasted into search, also find keys that agents use.
+- MCP: a connection that can use no Space is told so. `mira_list_spaces` answered only `No Spaces.`, and `mira.whoami`
+  called the library empty. Both now return the hint `no_spaces`: the sign-in or key was accepted, and the user can ask the
+  owner of the Space for access or connect with the account that has it. A `query` that matches none of the connection's
+  Spaces says that instead, and a list that could not be read is an error, not an empty list. `spaces` and `truncated` are
+  unchanged.
+- MCP: the `query` of `mira_list_spaces` also finds a Space by its whole id. An agent that was given the id got an empty list,
+  even with access to that Space.
 - Console: setting an agent up with an API key now works as the prompt describes.
   - The panel and the prompt give a hidden-input command that keeps the key only if it starts with `mb_`. They say to
     start the agent again from that terminal, because a running client cannot read a variable set later, and that a new
@@ -114,6 +133,8 @@ Template for each release. Keep the headings in this order and leave out the emp
   searches by meaning. It used to say that meaning search was not available.
 - Console: an agent that uses a key you named yourself is listed under its client's name, such as Claude Code, with the
   key's name beside it.
+- Console: the lanes of the Agents page follow a person's current access. An agent of a person removed from the Space is
+  no longer drawn as reading and writing there, and one of a viewer is drawn as reading only.
 - Console: when a change needs a recent sign-in, the message no longer speaks only of showing a key.
 - Console: several connections of one client by the same person are one line on the Agents page. The line opens to each
   connection, with its own access, last use and end, and each can be revoked alone.
